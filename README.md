@@ -1,0 +1,37 @@
+# NotEdit C++20 (Native Windows Win32 GUI)
+
+將 [stevenke1981/notedit](https://github.com/stevenke1981/notedit)（v0.7.1）以 **Modern C++20 + 原生 Windows Win32 API** 重新改寫的輕量文字與十六進位編輯器，具備完整三階段功能對齊、零外部 DLL 相依的單一可執行檔，以及跨平台 `notedit_core` 核心與 GoogleTest / ASan / UBSan 測試套件。
+
+## 核心功能
+
+- **原生 Win32 高 DPI 雙緩衝編輯器**：PerMonitorV2 高 DPI 縮放、`Consolas` + `Microsoft JhengHei` 雙字型對齊網格、動態行號欄、書籤圓點、自動換行、括號與同字醒目提示、多游標與滑鼠拖曳、覆寫模式（`Insert`）、打字機模式與 GitHub Light / One Dark（WCAG AA ≥ 4.5:1）語法上色（含 PowerShell `.ps1`）。
+- **完整編碼與十六進位直接編輯**：支援 UTF-8 / UTF-8 BOM / UTF-16 LE & BE / Big5 / GBK / Shift-JIS / Windows-1252 雙向轉換、原子寫入（Atomic Durable Write），以及 `Alt+H` 十六進位檢視與直接編輯。
+- **工作區、跨檔搜尋與並排比對**：資料夾工作區樹狀側邊欄、函式清單側邊欄、非同步跨檔尋找／取代面板（`Ctrl+Shift+F`，支援 `.bak` 還原）、分割檢視（`F8`）與並排 Diff（`F7` / `Shift+F7`）、工作階段與當機自動還原。
+- **進階工具與系統整合**：單一執行個體 `WM_COPYDATA` 轉送（`--new-instance` 可另開視窗）、Windows 原生 COM 拼字檢查、台灣慣用詞彙 + Win32 NLS 繁簡轉換、OpenRouter AI 文件助手（WinHTTP + Windows DPAPI 金鑰加密），以及免管理員權限的檔案總管右鍵選單（`--install-shell` / `--uninstall-shell`）。
+
+## 自行建置
+
+### Windows (MSVC / Visual Studio 2022)
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNOTEDIT_BUILD_TESTS=OFF
+cmake --build build
+.\build\notedit.exe
+```
+
+### Linux 交叉編譯 Windows x64 (`mingw-w64`)
+```bash
+cmake -S . -B build-win64 -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchain-mingw64.cmake \
+  -DCMAKE_BUILD_TYPE=Release -DNOTEDIT_BUILD_TESTS=OFF
+cmake --build build-win64
+```
+
+### Linux 單元測試與 ASan / UBSan
+```bash
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Debug
+cmake --build build && ctest --test-dir build --output-on-failure
+```
+
+## 授權
+
+本專案採用 [MIT License](LICENSE)。
