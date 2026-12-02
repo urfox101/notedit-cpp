@@ -1,0 +1,517 @@
+{
+  "name": "NotEdit Fluent SVG Icon Pack",
+  "version": "0.8.0",
+  "icon_count": 28,
+  "style": "Windows 11 Fluent-inspired flat geometric vector (stroke-width 1.8, round caps/joins, fill-opacity 0.14 two-tone fills, 2px safe margin on 24x24)",
+  "svg_subset_contract": {
+    "allowed_elements": [
+      "svg",
+      "g",
+      "path",
+      "rect",
+      "circle",
+      "ellipse",
+      "line",
+      "polyline",
+      "polygon"
+    ],
+    "forbidden_elements": [
+      "style",
+      "defs",
+      "linearGradient",
+      "radialGradient",
+      "filter",
+      "text",
+      "use",
+      "image",
+      "clipPath",
+      "mask"
+    ],
+    "color_rules": "Hex #RRGGBB or none only; no currentColor, no named CSS colors, no rgb(), no inline style attribute",
+    "transforms": "none (all coordinates pre-baked in viewBox)",
+    "viewBox_app": "0 0 64 64",
+    "viewBox_toolbar": "0 0 24 24"
+  },
+  "palette": {
+    "neutral_light_stroke": "#334155",
+    "neutral_dark_tint": "#E6EDF3",
+    "primary_cobalt": "#2563EB",
+    "deep_cobalt": "#1D4ED8",
+    "deep_indigo": "#1E3A8A",
+    "sky_cyan": "#0EA5E9",
+    "luminous_cyan": "#38BDF8",
+    "emerald": "#10B981",
+    "amber": "#F59E0B",
+    "violet": "#7C3AED",
+    "white": "#FFFFFF"
+  },
+  "provenance": {
+    "generator": "Antigravity built-in image-generator subagent (invoked by swarm coordinator, converted from JPG outputs to PNGs via Pillow)",
+    "status": "generated",
+    "prompts": {
+      "hero_app_icon": "Modern Windows 11 Fluent-inspired flat geometric rounded-squircle app icon for 'NotEdit C++20' (lightweight code & hex editor) on a clean solid white background — layered indigo/cobalt (#1D4ED8 / #2563EB) to bright sky-cyan (#0EA5E9) planes with a crisp stylized editor document/code-bracket + subtle hex/cursor accent in white & luminous amber (#F59E0B), clean vector aesthetic, centered, no text clutter.",
+      "ui_icon_sheet": "Clean flat geometric 24x24 Windows 11 Fluent-style icon set reference sheet on pure white background showing cohesive stroke+two-tone icons for a code/hex editor (new file, open, folder, save, undo/redo, cut/copy/paste, search, replace, find-in-files, bookmark, sidebar, function list, split view, hex mode, word wrap, moon/sun theme, diff compare, JSON/XML format, CJK convert, AI sparkles, zoom)."
+    },
+    "concept_images": {
+      "hero_app_icon": "assets/icons/concepts/hero_app_icon.png",
+      "ui_icon_sheet": "assets/icons/concepts/ui_icon_sheet.png"
+    },
+    "source_artifacts": {
+      "hero_app_icon_jpg": "notedit_app_icon_v2_1796254033258.jpg",
+      "ui_icon_sheet_jpg": "fluent_toolbar_icon_pack_1796254025083.jpg"
+    },
+    "visual_adaptation_notes": "app.svg (64x64) translates hero_app_icon.png into clipped p=4.5 superellipse faceted planes (#1E3A8A/#1E40AF/#1D4ED8/#2563EB/#0EA5E9/#38BDF8) with no clipPath/linearGradient, topped by the white folded document, </> brackets, amber #F59E0B cursor bar, two code lines, and amber hexagon. assets/icon.ico extracts the squircle from hero_app_icon.png with 4x4 supersampled anti-aliased alpha and boundary de-fringing across 7 PNG-in-ICO sizes. The 27 toolbar SVGs (24x24) directly adapt the 26 icons from ui_icon_sheet.png plus export_html.svg (combining the hero document/</> motif with file_open's export arrow) using #334155 primary strokes and fill-opacity=0.14 semantic fills so every icon remains crisp under both GitHub Light and One Dark tinting."
+  },
+  "ico_artifacts": [
+    "assets/icon.ico"
+  ],
+  "ico_resolutions": [
+    16,
+    24,
+    32,
+    48,
+    64,
+    128,
+    256
+  ],
+  "icons": [
+    {
+      "id": 0,
+      "name": "App",
+      "key": "app",
+      "resource_id_name": "IDR_SVG_APP",
+      "resource_id": 201,
+      "filename": "app.svg",
+      "group": "brand",
+      "viewBox": "0 0 64 64",
+      "palette": [
+        "#1D4ED8",
+        "#2563EB",
+        "#1E40AF",
+        "#1E3A8A",
+        "#1D6EE6",
+        "#1E7BE8",
+        "#0EA5E9",
+        "#22BDF3",
+        "#38BDF8",
+        "#FFFFFF",
+        "#F59E0B"
+      ],
+      "description": "NotEdit C++20 rounded-squircle app icon with layered cobalt-to-cyan faceted planes, folded white document, </> code brackets, amber cursor bar, two code lines, and amber hex accent."
+    },
+    {
+      "id": 1,
+      "name": "FileNew",
+      "key": "file_new",
+      "resource_id_name": "IDR_SVG_FILE_NEW",
+      "resource_id": 202,
+      "filename": "file_new.svg",
+      "group": "file",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB"
+      ],
+      "description": "Document page with folded top-right corner and cobalt plus badge."
+    },
+    {
+      "id": 2,
+      "name": "FileOpen",
+      "key": "file_open",
+      "resource_id_name": "IDR_SVG_FILE_OPEN",
+      "resource_id": 203,
+      "filename": "file_open.svg",
+      "group": "file",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9"
+      ],
+      "description": "Document page with folded corner and upward sky-cyan open arrow."
+    },
+    {
+      "id": 3,
+      "name": "FolderOpen",
+      "key": "folder_open",
+      "resource_id_name": "IDR_SVG_FOLDER_OPEN",
+      "resource_id": 204,
+      "filename": "folder_open.svg",
+      "group": "file",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#F59E0B"
+      ],
+      "description": "Folder silhouette with top-left tab and warm amber front flap accent."
+    },
+    {
+      "id": 4,
+      "name": "FileSave",
+      "key": "file_save",
+      "resource_id_name": "IDR_SVG_FILE_SAVE",
+      "resource_id": 205,
+      "filename": "file_save.svg",
+      "group": "file",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB"
+      ],
+      "description": "Chamfered floppy disk with shutter slider and lower label area in cobalt tint."
+    },
+    {
+      "id": 5,
+      "name": "ExportHtml",
+      "key": "export_html",
+      "resource_id_name": "IDR_SVG_EXPORT_HTML",
+      "resource_id": 206,
+      "filename": "export_html.svg",
+      "group": "file",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB",
+        "#0EA5E9"
+      ],
+      "description": "Code document with angle brackets and outgoing top-right sky-cyan export arrow."
+    },
+    {
+      "id": 6,
+      "name": "Undo",
+      "key": "undo",
+      "resource_id_name": "IDR_SVG_UNDO",
+      "resource_id": 207,
+      "filename": "undo.svg",
+      "group": "edit",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155"
+      ],
+      "description": "Curved backward arrow curving up and left."
+    },
+    {
+      "id": 7,
+      "name": "Redo",
+      "key": "redo",
+      "resource_id_name": "IDR_SVG_REDO",
+      "resource_id": 208,
+      "filename": "redo.svg",
+      "group": "edit",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155"
+      ],
+      "description": "Curved forward arrow curving up and right."
+    },
+    {
+      "id": 8,
+      "name": "Cut",
+      "key": "cut",
+      "resource_id_name": "IDR_SVG_CUT",
+      "resource_id": 209,
+      "filename": "cut.svg",
+      "group": "edit",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155"
+      ],
+      "description": "Open scissors with crossing blades and dual finger rings."
+    },
+    {
+      "id": 9,
+      "name": "Copy",
+      "key": "copy",
+      "resource_id_name": "IDR_SVG_COPY",
+      "resource_id": 210,
+      "filename": "copy.svg",
+      "group": "edit",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB"
+      ],
+      "description": "Two overlapping document sheets with subtle cobalt tint on foreground page."
+    },
+    {
+      "id": 10,
+      "name": "Paste",
+      "key": "paste",
+      "resource_id_name": "IDR_SVG_PASTE",
+      "resource_id": 211,
+      "filename": "paste.svg",
+      "group": "edit",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB",
+        "#F59E0B"
+      ],
+      "description": "Clipboard with top clasp and two document lines."
+    },
+    {
+      "id": 11,
+      "name": "Search",
+      "key": "search",
+      "resource_id_name": "IDR_SVG_SEARCH",
+      "resource_id": 212,
+      "filename": "search.svg",
+      "group": "search",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9"
+      ],
+      "description": "Magnifying glass with subtle sky-cyan tinted lens."
+    },
+    {
+      "id": 12,
+      "name": "Replace",
+      "key": "replace",
+      "resource_id_name": "IDR_SVG_REPLACE",
+      "resource_id": 213,
+      "filename": "replace.svg",
+      "group": "search",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9",
+        "#2563EB"
+      ],
+      "description": "Magnifying glass enclosing opposing horizontal replace arrows."
+    },
+    {
+      "id": 13,
+      "name": "FindInFiles",
+      "key": "find_in_files",
+      "resource_id_name": "IDR_SVG_FIND_IN_FILES",
+      "resource_id": 214,
+      "filename": "find_in_files.svg",
+      "group": "search",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9"
+      ],
+      "description": "Stacked document pages paired with foreground magnifying glass."
+    },
+    {
+      "id": 14,
+      "name": "Bookmark",
+      "key": "bookmark",
+      "resource_id_name": "IDR_SVG_BOOKMARK",
+      "resource_id": 215,
+      "filename": "bookmark.svg",
+      "group": "search",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#F59E0B"
+      ],
+      "description": "Notched bookmark ribbon with luminous amber two-tone fill."
+    },
+    {
+      "id": 15,
+      "name": "SidebarWorkspace",
+      "key": "sidebar_workspace",
+      "resource_id_name": "IDR_SVG_SIDEBAR_WORKSPACE",
+      "resource_id": 216,
+      "filename": "sidebar_workspace.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB"
+      ],
+      "description": "Editor window with highlighted left workspace explorer pane."
+    },
+    {
+      "id": 16,
+      "name": "SidebarFunctions",
+      "key": "sidebar_functions",
+      "resource_id_name": "IDR_SVG_SIDEBAR_FUNCTIONS",
+      "resource_id": 217,
+      "filename": "sidebar_functions.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB",
+        "#0EA5E9"
+      ],
+      "description": "Parentheses framing three staggered function outline lines."
+    },
+    {
+      "id": 17,
+      "name": "SplitView",
+      "key": "split_view",
+      "resource_id_name": "IDR_SVG_SPLIT_VIEW",
+      "resource_id": 218,
+      "filename": "split_view.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9"
+      ],
+      "description": "Vertical split-pane window with sky-cyan right editor pane."
+    },
+    {
+      "id": 18,
+      "name": "HexMode",
+      "key": "hex_mode",
+      "resource_id_name": "IDR_SVG_HEX_MODE",
+      "resource_id": 219,
+      "filename": "hex_mode.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9",
+        "#F59E0B"
+      ],
+      "description": "3x3 interconnected byte matrix with luminous amber center byte node."
+    },
+    {
+      "id": 19,
+      "name": "WordWrap",
+      "key": "word_wrap",
+      "resource_id_name": "IDR_SVG_WORD_WRAP",
+      "resource_id": 220,
+      "filename": "word_wrap.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB"
+      ],
+      "description": "Text lines with curved wrap return arrow."
+    },
+    {
+      "id": 20,
+      "name": "ThemeDark",
+      "key": "theme_dark",
+      "resource_id_name": "IDR_SVG_THEME_DARK",
+      "resource_id": 221,
+      "filename": "theme_dark.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#7C3AED",
+        "#F59E0B"
+      ],
+      "description": "Crescent moon with violet tint and amber star accent."
+    },
+    {
+      "id": 21,
+      "name": "ThemeLight",
+      "key": "theme_light",
+      "resource_id_name": "IDR_SVG_THEME_LIGHT",
+      "resource_id": 222,
+      "filename": "theme_light.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#F59E0B"
+      ],
+      "description": "Sun disc with eight radial amber rays."
+    },
+    {
+      "id": 22,
+      "name": "DiffCompare",
+      "key": "diff_compare",
+      "resource_id_name": "IDR_SVG_DIFF_COMPARE",
+      "resource_id": 223,
+      "filename": "diff_compare.svg",
+      "group": "tools",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#10B981",
+        "#2563EB",
+        "#F59E0B"
+      ],
+      "description": "Side-by-side comparison pane with emerald left block and cobalt/amber right diff blocks."
+    },
+    {
+      "id": 23,
+      "name": "FormatCode",
+      "key": "format_code",
+      "resource_id_name": "IDR_SVG_FORMAT_CODE",
+      "resource_id": 224,
+      "filename": "format_code.svg",
+      "group": "tools",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB",
+        "#0EA5E9"
+      ],
+      "description": "Curly braces framing clean formatted code lines."
+    },
+    {
+      "id": 24,
+      "name": "ZhConvert",
+      "key": "zh_convert",
+      "resource_id_name": "IDR_SVG_ZH_CONVERT",
+      "resource_id": 225,
+      "filename": "zh_convert.svg",
+      "group": "tools",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB",
+        "#0EA5E9"
+      ],
+      "description": "Dual rounded character tiles linked by opposing swap arrows for Traditional/Simplified conversion."
+    },
+    {
+      "id": 25,
+      "name": "AiAssistant",
+      "key": "ai_assistant",
+      "resource_id_name": "IDR_SVG_AI_ASSISTANT",
+      "resource_id": 226,
+      "filename": "ai_assistant.svg",
+      "group": "tools",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#7C3AED",
+        "#334155"
+      ],
+      "description": "Cluster of three four-point AI sparkles in violet accent."
+    },
+    {
+      "id": 26,
+      "name": "ZoomIn",
+      "key": "zoom_in",
+      "resource_id_name": "IDR_SVG_ZOOM_IN",
+      "resource_id": 227,
+      "filename": "zoom_in.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9",
+        "#2563EB"
+      ],
+      "description": "Magnifying glass enclosing a plus sign."
+    },
+    {
+      "id": 27,
+      "name": "ZoomOut",
+      "key": "zoom_out",
+      "resource_id_name": "IDR_SVG_ZOOM_OUT",
+      "resource_id": 228,
+      "filename": "zoom_out.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9",
+        "#2563EB"
+      ],
+      "description": "Magnifying glass enclosing a minus sign."
+    }
+  ]
+}

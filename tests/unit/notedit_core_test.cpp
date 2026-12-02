@@ -335,7 +335,11 @@ TEST_F(TempDirFixture, SessionAndCrashRecoveryRoundTrip) {
 
 TEST(ZhConvAndSpellTest, PhraseConversionAndSpellSuggestions) {
     EXPECT_EQ(notedit::zhconv::s2t("软件和网络文件夹"), "軟體和網路資料夾");
+#ifdef _WIN32
+    EXPECT_EQ(notedit::zhconv::t2s("軟體與資料夾記憶體"), "软件与文件夹内存");
+#else
     EXPECT_EQ(notedit::zhconv::t2s("軟體與資料夾記憶體"), "软件與文件夹内存");
+#endif
 
     notedit::spell::SpellChecker sp;
     EXPECT_TRUE(sp.is_correct("hello"));

@@ -9,7 +9,20 @@
 - **工作區、跨檔搜尋與並排比對**：資料夾工作區樹狀側邊欄、函式清單側邊欄、非同步跨檔尋找／取代面板（`Ctrl+Shift+F`，支援 `.bak` 還原）、分割檢視（`F8`）與並排 Diff（`F7` / `Shift+F7`）、工作階段與當機自動還原。
 - **進階工具與系統整合**：單一執行個體 `WM_COPYDATA` 轉送（`--new-instance` 可另開視窗）、Windows 原生 COM 拼字檢查、台灣慣用詞彙 + Win32 NLS 繁簡轉換、OpenRouter AI 文件助手（WinHTTP + Windows DPAPI 金鑰加密），以及免管理員權限的檔案總管右鍵選單（`--install-shell` / `--uninstall-shell`）。
 
+## 內建 SVG 圖示集與高 DPI 工具列
+
+- **28 枚 Fluent 風格 SVG 向量圖示**：收錄於 `assets/icons/`（`app.svg` 為 `64×64` 應用程式圖示，其餘 27 枚為 `24×24` 雙色調工具列圖示），搭配完整中繼資料與視覺來源紀錄 `assets/icons/manifest.json`、支援 GitHub Light / One Dark 即時切換的預覽頁 `assets/icons/preview.html`，以及涵蓋 16 / 24 / 32 / 48 / 64 / 128 / 256 px 的多解析度 `assets/icon.ico`。
+- **零外部相依 C++20 SVG 引擎與 GDI+ 工具列**：`notedit_core` 內建 `notedit::svg` 解析器與 `notedit::icons` 圖示封裝驗證模組；Win32 介面透過 `RT_RCDATA` 內嵌全套 SVG 並以 GDI+（`SvgIconRegistry`）雙緩衝繪製 `NotEditToolbar` 工具列，支援 PerMonitorV2 `WM_DPICHANGED` 即時清除快取重繪、Traditional Chinese 工具提示，以及 GitHub Light / One Dark 主題對比自動調色。
+
 ## 自行建置
+
+### Windows (MinGW-w64 / GCC + Ninja，含單元測試)
+```powershell
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DNOTEDIT_BUILD_TESTS=ON
+cmake --build build
+ctest --test-dir build --output-on-failure
+.\build\notedit.exe
+```
 
 ### Windows (MSVC / Visual Studio 2022)
 ```powershell

@@ -47,6 +47,8 @@ add_library(notedit_core STATIC
     src/recovery.cpp
     src/zhconv.cpp
     src/spell.cpp
+    src/svg_parser.cpp
+    src/icon_pack.cpp
 )
 
 target_include_directories(notedit_core PUBLIC
@@ -54,13 +56,23 @@ target_include_directories(notedit_core PUBLIC
 )
 target_compile_features(notedit_core PUBLIC cxx_std_20)
 target_link_libraries(notedit_core PRIVATE notedit_warnings notedit_sanitizers)
+if(WIN32)
+    target_compile_definitions(notedit_core PUBLIC
+        _WIN32_WINNT=0x0A00
+        WINVER=0x0A00
+        NTDDI_VERSION=0x0A000000
+    )
+    target_link_libraries(notedit_core PUBLIC ole32)
+endif()
 
 if(WIN32)
+    enable_language(RC)
     add_executable(notedit WIN32
         src/main.cpp
         src/win32_gui.cpp
         src/win32_shell.cpp
         src/win32_ai.cpp
+        src/win32_svg_icons.cpp
         src/win32_resources.rc
     )
     target_compile_definitions(notedit PRIVATE UNICODE _UNICODE)
@@ -71,6 +83,7 @@ if(WIN32)
         comctl32
         comdlg32
         gdi32
+        gdiplus
         shell32
         dwmapi
         advapi32
@@ -80,6 +93,18 @@ if(WIN32)
         crypt32
     )
     if(MINGW)
+        set(_notedit_mingw_specs "${CMAKE_CURRENT_BINARY_DIR}/notedit-mingw.specs")
+        execute_process(
+            COMMAND ${CMAKE_CXX_COMPILER} -dumpspecs
+            OUTPUT_VARIABLE _mingw_specs_raw
+            RESULT_VARIABLE _mingw_specs_rc
+        )
+        if(_mingw_specs_rc EQUAL 0 AND _mingw_specs_raw MATCHES "default-manifest\\.o")
+            string(REPLACE "%{!shared:%:if-exists(default-manifest.o%s)}" "" _mingw_specs_clean "${_mingw_specs_raw}")
+            string(REGEX REPLACE "%:if-exists\\(default-manifest\\.o%s\\)" "" _mingw_specs_clean "${_mingw_specs_clean}")
+            file(WRITE "${_notedit_mingw_specs}" "${_mingw_specs_clean}")
+            target_link_options(notedit PRIVATE "-specs=${_notedit_mingw_specs}")
+        endif()
         target_link_options(notedit PRIVATE -static -static-libgcc -static-libstdc++ -mwindows)
     endif()
 else()
@@ -100,12 +125,32 @@ target_compile_features(notedit PRIVATE cxx_std_20)
 
 if(NOTEDIT_BUILD_TESTS)
     include(CTest)
-    find_package(GTest REQUIRED)
+    find_package(GTest QUIET)
+    if(NOT GTest_FOUND)
+        include(FetchContent)
+        FetchContent_Declare(
+            googletest
+            GIT_REPOSITORY https://github.com/google/googletest.git
+            GIT_TAG v1.15.2
+        )
+        set(gtest_force_shared_crt ON CACHE BOOL "" FORCE)
+        set(INSTALL_GTEST OFF CACHE BOOL "" FORCE)
+        FetchContent_MakeAvailable(googletest)
+    endif()
 
     add_executable(notedit_tests
         tests/unit/notedit_core_test.cpp
+        tests/unit/notedit_svg_test.cpp
     )
+    if(WIN32)
+        target_sources(notedit_tests PRIVATE src/win32_svg_icons.cpp)
+        target_compile_definitions(notedit_tests PRIVATE UNICODE _UNICODE)
+        target_link_libraries(notedit_tests PRIVATE gdiplus gdi32 user32)
+    endif()
     target_compile_features(notedit_tests PRIVATE cxx_std_20)
+    target_compile_definitions(notedit_tests PRIVATE
+        NOTEDIT_ASSETS_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets"
+    )
     target_link_libraries(notedit_tests PRIVATE
         notedit_core
         notedit_warnings
@@ -114,6 +159,9 @@ if(NOTEDIT_BUILD_TESTS)
         GTest::gmock
         GTest::gtest_main
     )
+    if(MINGW)
+        target_link_options(notedit_tests PRIVATE -static -static-libgcc -static-libstdc++)
+    endif()
 
     include(GoogleTest)
     gtest_discover_tests(notedit_tests)

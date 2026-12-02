@@ -10,12 +10,14 @@
 #include "notedit/highlight.hpp"
 #include "notedit/preview.hpp"
 #include "notedit/recovery.hpp"
+#include "notedit/resource_ids.hpp"
 #include "notedit/search.hpp"
 #include "notedit/settings.hpp"
 #include "notedit/spell.hpp"
 #include "notedit/textops.hpp"
 #include "notedit/utf8.hpp"
 #include "notedit/win32_ai.hpp"
+#include "notedit/win32_svg_icons.hpp"
 #include "notedit/workspace.hpp"
 #include "notedit/zhconv.hpp"
 
@@ -61,6 +63,7 @@ constexpr int kIdCanvasLeft = 1003;
 constexpr int kIdCanvasRight = 1004;
 constexpr int kIdSidebar = 1005;
 constexpr int kIdBottomList = 1006;
+constexpr int kIdToolbar = 1007;
 constexpr UINT_PTR kTimerCaret = 2001;
 constexpr UINT_PTR kTimerRecovery = 2002;
 constexpr UINT kMsgFifDone = WM_APP + 101;
@@ -167,6 +170,44 @@ enum Cmd : UINT {
     kCmdHelpAbout = 3601,
     kCmdSpellSuggestBase = 3700,
     kCmdSpellIgnore = 3710,
+};
+
+struct ToolbarItem {
+    bool is_separator{false};
+    icons::IconId icon{icons::IconId::App};
+    UINT cmd{0};
+    const wchar_t* tooltip{L""};
+};
+
+constexpr ToolbarItem kToolbarItems[] = {
+    {false, icons::IconId::FileNew, kCmdFileNew, L"開新檔案 (Ctrl+N)"},
+    {false, icons::IconId::FileOpen, kCmdFileOpen, L"開啟檔案 (Ctrl+O)"},
+    {false, icons::IconId::FolderOpen, kCmdFileOpenWorkspace, L"開啟資料夾工作區"},
+    {false, icons::IconId::FileSave, kCmdFileSave, L"儲存檔案 (Ctrl+S)"},
+    {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::Undo, kCmdEditUndo, L"復原 (Ctrl+Z)"},
+    {false, icons::IconId::Redo, kCmdEditRedo, L"取消復原 (Ctrl+Y)"},
+    {false, icons::IconId::Cut, kCmdEditCut, L"剪下 (Ctrl+X)"},
+    {false, icons::IconId::Copy, kCmdEditCopy, L"複製 (Ctrl+C)"},
+    {false, icons::IconId::Paste, kCmdEditPaste, L"貼上 (Ctrl+V)"},
+    {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::Search, kCmdSearchFind, L"尋找 (Ctrl+F)"},
+    {false, icons::IconId::Replace, kCmdSearchReplace, L"取代 (Ctrl+H)"},
+    {false, icons::IconId::FindInFiles, kCmdSearchFindInFiles, L"在檔案中尋找／取代 (Ctrl+Shift+F)"},
+    {false, icons::IconId::Bookmark, kCmdBookmarkToggle, L"切換書籤 (Ctrl+F2)"},
+    {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::SidebarWorkspace, kCmdViewSideWorkspace, L"資料夾工作區側邊欄"},
+    {false, icons::IconId::SidebarFunctions, kCmdViewSideFunctions, L"函式清單側邊欄"},
+    {false, icons::IconId::SplitView, kCmdViewSplit, L"分割檢視"},
+    {false, icons::IconId::HexMode, kCmdViewHex, L"十六進位模式 (Alt+H)"},
+    {false, icons::IconId::WordWrap, kCmdViewWordWrap, L"自動換行"},
+    {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::DiffCompare, kCmdToolsCompare, L"比較兩個檔案 (並排 Diff)"},
+    {false, icons::IconId::FormatCode, kCmdXfJsonPretty, L"JSON／XML 格式化"},
+    {false, icons::IconId::ZhConvert, kCmdXfS2T, L"簡體 → 繁體 (台灣詞彙)"},
+    {false, icons::IconId::AiAssistant, kCmdToolsAiAssistant, L"AI 文件助手 (OpenRouter) (Ctrl+Shift+A)"},
+    {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::ThemeDark, kCmdViewDark, L"切換深色／淺色主題"},
 };
 
 std::wstring to_wide(std::string_view utf8_str) {
@@ -842,6 +883,21 @@ class MainWindow {
         dpi_ = query_window_dpi(hwnd_);
         find_msg_id_ = ::RegisterWindowMessageW(FINDMSGSTRINGW);
 
+        toolbar_hwnd_ = ::CreateWindowExW(
+            0, L"NotEditToolbar", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 0, 0,
+            hwnd_, reinterpret_cast<HMENU>(kIdToolbar), hinst_, this);
+        if (toolbar_hwnd_ != nullptr) {
+            tooltip_hwnd_ = ::CreateWindowExW(
+                WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+                WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, CW_USEDEFAULT, CW_USEDEFAULT,
+                CW_USEDEFAULT, CW_USEDEFAULT, toolbar_hwnd_, nullptr, hinst_, nullptr);
+            if (tooltip_hwnd_ != nullptr) {
+                ::SetWindowPos(tooltip_hwnd_, HWND_TOPMOST, 0, 0, 0, 0,
+                               SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+                init_toolbar_tooltips();
+            }
+        }
+
         tab_hwnd_ = ::CreateWindowExW(
             0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_TABS, 0, 0, 0, 0,
             hwnd_, reinterpret_cast<HMENU>(kIdTabCtrl), hinst_, nullptr);
@@ -867,6 +923,7 @@ class MainWindow {
 
         rebuild_fonts();
         apply_dark_titlebar();
+        update_toolbar_theme_tooltip();
 
         if (tabs_.empty()) {
             add_new_tab();
@@ -1118,11 +1175,24 @@ class MainWindow {
         wc.cbSize = sizeof(wc);
         wc.lpfnWndProc = &MainWindow::main_wnd_proc;
         wc.hInstance = hinst_;
-        wc.hIcon = ::LoadIconW(hinst_, MAKEINTRESOURCEW(101));
+        wc.hIcon = static_cast<HICON>(::LoadImageW(
+            hinst_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, ::GetSystemMetrics(SM_CXICON),
+            ::GetSystemMetrics(SM_CYICON), LR_DEFAULTCOLOR | LR_SHARED));
+        wc.hIconSm = static_cast<HICON>(::LoadImageW(
+            hinst_, MAKEINTRESOURCEW(IDI_APP_ICON), IMAGE_ICON, ::GetSystemMetrics(SM_CXSMICON),
+            ::GetSystemMetrics(SM_CYSMICON), LR_DEFAULTCOLOR | LR_SHARED));
         wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
         wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
         wc.lpszClassName = L"NotEditMainWindow";
         ::RegisterClassExW(&wc);
+
+        WNDCLASSEXW tb{};
+        tb.cbSize = sizeof(tb);
+        tb.lpfnWndProc = &MainWindow::toolbar_wnd_proc;
+        tb.hInstance = hinst_;
+        tb.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+        tb.lpszClassName = L"NotEditToolbar";
+        ::RegisterClassExW(&tb);
 
         WNDCLASSEXW cv{};
         cv.cbSize = sizeof(cv);
@@ -1570,6 +1640,222 @@ class MainWindow {
         }
     }
 
+    void invalidate_toolbar() noexcept {
+        if (toolbar_hwnd_ != nullptr) {
+            ::InvalidateRect(toolbar_hwnd_, nullptr, FALSE);
+        }
+    }
+
+    int toolbar_height() const noexcept {
+        return (toolbar_hwnd_ != nullptr) ? dpi_scale(38) : 0;
+    }
+
+    RECT toolbar_item_rect(int target_idx) const noexcept {
+        const int bar_h = dpi_scale(38);
+        const int btn_w = dpi_scale(30);
+        const int btn_h = dpi_scale(28);
+        const int btn_y = (bar_h - btn_h) / 2;
+        const int gap = dpi_scale(2);
+        const int sep_w = dpi_scale(9);
+        int x = dpi_scale(8);
+        const int count = static_cast<int>(std::size(kToolbarItems));
+        for (int i = 0; i < count; ++i) {
+            const auto& item = kToolbarItems[i];
+            if (item.is_separator) {
+                if (i == target_idx) {
+                    return RECT{x, dpi_scale(8), x + sep_w, bar_h - dpi_scale(8)};
+                }
+                x += sep_w;
+            } else {
+                if (i == target_idx) {
+                    return RECT{x, btn_y, x + btn_w, btn_y + btn_h};
+                }
+                x += btn_w + gap;
+            }
+        }
+        return RECT{};
+    }
+
+    int hit_test_toolbar_button(int x, int y) const noexcept {
+        const int count = static_cast<int>(std::size(kToolbarItems));
+        const POINT pt{x, y};
+        for (int i = 0; i < count; ++i) {
+            if (kToolbarItems[i].is_separator) {
+                continue;
+            }
+            const RECT rc = toolbar_item_rect(i);
+            if (::PtInRect(&rc, pt) != 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    const wchar_t* theme_tooltip_text() const noexcept {
+        return settings_.dark_mode ? L"切換淺色主題 (GitHub Light)"
+                                   : L"切換深色主題 (One Dark)";
+    }
+
+    icons::IconId toolbar_icon_for_item(const ToolbarItem& item) const noexcept {
+        if (item.cmd == kCmdViewDark) {
+            return settings_.dark_mode ? icons::IconId::ThemeLight : icons::IconId::ThemeDark;
+        }
+        return item.icon;
+    }
+
+    bool is_toolbar_item_active(const ToolbarItem& item) const noexcept {
+        switch (item.cmd) {
+        case kCmdViewSideWorkspace:
+            return side_mode_ == SideMode::Workspace;
+        case kCmdViewSideFunctions:
+            return side_mode_ == SideMode::Functions;
+        case kCmdViewSplit:
+            return split_view_;
+        case kCmdViewHex:
+            return !tabs_.empty() && tabs_[tab_index_for_pane(active_pane_)].hex_mode;
+        case kCmdViewWordWrap:
+            return settings_.word_wrap;
+        case kCmdToolsCompare:
+            return diff_mode_;
+        default:
+            return false;
+        }
+    }
+
+    TOOLINFOW make_toolbar_toolinfo(int idx) const noexcept {
+        TOOLINFOW ti{};
+        ti.cbSize = sizeof(TOOLINFOW);
+        ti.uFlags = TTF_SUBCLASS;
+        ti.hwnd = toolbar_hwnd_;
+        ti.uId = static_cast<UINT_PTR>(idx);
+        ti.hinst = hinst_;
+        ti.rect = toolbar_item_rect(idx);
+        const auto& item = kToolbarItems[idx];
+        ti.lpszText = const_cast<LPWSTR>(
+            item.cmd == kCmdViewDark ? theme_tooltip_text() : item.tooltip);
+        return ti;
+    }
+
+    void init_toolbar_tooltips() {
+        if (tooltip_hwnd_ == nullptr || toolbar_hwnd_ == nullptr) {
+            return;
+        }
+        const int count = static_cast<int>(std::size(kToolbarItems));
+        for (int i = 0; i < count; ++i) {
+            if (kToolbarItems[i].is_separator) {
+                continue;
+            }
+            TOOLINFOW ti = make_toolbar_toolinfo(i);
+            ::SendMessageW(tooltip_hwnd_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+        }
+    }
+
+    void refresh_toolbar_tooltips() {
+        if (tooltip_hwnd_ == nullptr || toolbar_hwnd_ == nullptr) {
+            return;
+        }
+        const int count = static_cast<int>(std::size(kToolbarItems));
+        for (int i = 0; i < count; ++i) {
+            if (kToolbarItems[i].is_separator) {
+                continue;
+            }
+            TOOLINFOW ti = make_toolbar_toolinfo(i);
+            ::SendMessageW(tooltip_hwnd_, TTM_NEWTOOLRECTW, 0, reinterpret_cast<LPARAM>(&ti));
+        }
+    }
+
+    void update_toolbar_theme_tooltip() {
+        if (tooltip_hwnd_ == nullptr || toolbar_hwnd_ == nullptr) {
+            return;
+        }
+        const int count = static_cast<int>(std::size(kToolbarItems));
+        for (int i = 0; i < count; ++i) {
+            if (!kToolbarItems[i].is_separator && kToolbarItems[i].cmd == kCmdViewDark) {
+                TOOLINFOW ti = make_toolbar_toolinfo(i);
+                ::SendMessageW(tooltip_hwnd_, TTM_UPDATETIPTEXTW, 0,
+                               reinterpret_cast<LPARAM>(&ti));
+            }
+        }
+    }
+
+    void paint_toolbar(HDC hdc, const RECT& rc) {
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+
+        HDC mem_dc = ::CreateCompatibleDC(hdc);
+        GdiObjectGuard bmp(::CreateCompatibleBitmap(hdc, w, h));
+        HGDIOBJ old_bmp = ::SelectObject(mem_dc, bmp.get());
+
+        const bool dark = settings_.dark_mode;
+        const COLORREF bg_col = dark ? RGB(0x21, 0x25, 0x2B) : RGB(0xF6, 0xF8, 0xFA);
+        const COLORREF hairline_col = dark ? RGB(0x3E, 0x44, 0x51) : RGB(0xD0, 0xD7, 0xDE);
+        const COLORREF hover_col = dark ? RGB(0x2C, 0x31, 0x3C) : RGB(0xE6, 0xED, 0xF3);
+        const COLORREF active_col = dark ? RGB(0x1F, 0x3A, 0x5F) : RGB(0xDB, 0xEA, 0xFE);
+        const COLORREF active_border_col = dark ? RGB(0x3B, 0x82, 0xF6) : RGB(0x93, 0xC5, 0xFD);
+        const std::optional<COLORREF> icon_tint =
+            dark ? std::optional<COLORREF>{RGB(0xE6, 0xED, 0xF3)} : std::nullopt;
+
+        GdiObjectGuard bg_brush(::CreateSolidBrush(bg_col));
+        ::FillRect(mem_dc, &rc, static_cast<HBRUSH>(bg_brush.get()));
+
+        {
+            GdiObjectGuard line_pen(::CreatePen(PS_SOLID, 1, hairline_col));
+            HGDIOBJ old_pen = ::SelectObject(mem_dc, line_pen.get());
+            ::MoveToEx(mem_dc, 0, h - 1, nullptr);
+            ::LineTo(mem_dc, w, h - 1);
+            ::SelectObject(mem_dc, old_pen);
+        }
+
+        const int icon_sz = dpi_scale(18);
+        const int corner = std::max(4, dpi_scale(6));
+        const int count = static_cast<int>(std::size(kToolbarItems));
+        for (int i = 0; i < count; ++i) {
+            const auto& item = kToolbarItems[i];
+            const RECT item_rc = toolbar_item_rect(i);
+            if (item_rc.right > w) {
+                break;
+            }
+            if (item.is_separator) {
+                const int sx = (item_rc.left + item_rc.right) / 2;
+                GdiObjectGuard sep_pen(::CreatePen(PS_SOLID, 1, hairline_col));
+                HGDIOBJ old_pen = ::SelectObject(mem_dc, sep_pen.get());
+                ::MoveToEx(mem_dc, sx, item_rc.top, nullptr);
+                ::LineTo(mem_dc, sx, item_rc.bottom);
+                ::SelectObject(mem_dc, old_pen);
+                continue;
+            }
+
+            const bool hovered = (toolbar_hover_idx_ == i);
+            const bool pressed = (toolbar_press_idx_ == i && hovered);
+            const bool active = is_toolbar_item_active(item);
+            if (pressed || active || hovered) {
+                const COLORREF fill_col = (pressed || active) ? active_col : hover_col;
+                const COLORREF edge_col = (pressed || active) ? active_border_col : hairline_col;
+                GdiObjectGuard fill_brush(::CreateSolidBrush(fill_col));
+                GdiObjectGuard edge_pen(::CreatePen(PS_SOLID, 1, edge_col));
+                HGDIOBJ old_b = ::SelectObject(mem_dc, fill_brush.get());
+                HGDIOBJ old_p = ::SelectObject(mem_dc, edge_pen.get());
+                ::RoundRect(mem_dc, item_rc.left, item_rc.top, item_rc.right, item_rc.bottom,
+                            corner, corner);
+                ::SelectObject(mem_dc, old_p);
+                ::SelectObject(mem_dc, old_b);
+            }
+
+            const int ix = item_rc.left + ((item_rc.right - item_rc.left) - icon_sz) / 2;
+            const int iy = item_rc.top + ((item_rc.bottom - item_rc.top) - icon_sz) / 2 +
+                           (pressed ? 1 : 0);
+            const RECT icon_rc{ix, iy, ix + icon_sz, iy + icon_sz};
+            icon_registry_.draw(mem_dc, toolbar_icon_for_item(item), icon_rc, icon_tint);
+        }
+
+        ::BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+        ::SelectObject(mem_dc, old_bmp);
+        ::DeleteDC(mem_dc);
+    }
+
     void invalidate_canvases() {
         ::InvalidateRect(canvas_left_, nullptr, FALSE);
         if (split_view_) {
@@ -1598,6 +1884,7 @@ class MainWindow {
         sync_menu_checks();
         update_status_bar();
         update_scrollbars();
+        invalidate_toolbar();
         invalidate_canvases();
     }
 
@@ -1610,18 +1897,23 @@ class MainWindow {
         RECT sb_rc{};
         ::GetWindowRect(status_hwnd_, &sb_rc);
         const int sb_h = sb_rc.bottom - sb_rc.top;
+        const int toolbar_h = toolbar_height();
         const int tab_h = dpi_scale(30);
+        const int content_top = toolbar_h + tab_h;
         const int side_w = (side_mode_ != SideMode::None) ? dpi_scale(240) : 0;
         const int bot_h = show_bottom_panel_ ? dpi_scale(170) : 0;
-        const int total_h = std::max(0, static_cast<int>(rc.bottom) - tab_h - sb_h);
+        const int total_h = std::max(0, static_cast<int>(rc.bottom) - content_top - sb_h);
         const int editor_h = std::max(0, total_h - bot_h);
         const int editor_w = std::max(0, static_cast<int>(rc.right) - side_w);
 
-        ::MoveWindow(tab_hwnd_, 0, 0, rc.right, tab_h, TRUE);
+        if (toolbar_hwnd_ != nullptr) {
+            ::MoveWindow(toolbar_hwnd_, 0, 0, rc.right, toolbar_h, TRUE);
+        }
+        ::MoveWindow(tab_hwnd_, 0, toolbar_h, rc.right, tab_h, TRUE);
 
         if (side_w > 0) {
             ::ShowWindow(side_hwnd_, SW_SHOW);
-            ::MoveWindow(side_hwnd_, 0, tab_h, side_w, total_h, TRUE);
+            ::MoveWindow(side_hwnd_, 0, content_top, side_w, total_h, TRUE);
         } else {
             ::ShowWindow(side_hwnd_, SW_HIDE);
         }
@@ -1629,18 +1921,19 @@ class MainWindow {
         if (split_view_) {
             const int half = editor_w / 2;
             const int gap = dpi_scale(2);
-            ::MoveWindow(canvas_left_, side_w, tab_h, std::max(0, half - gap / 2), editor_h, TRUE);
+            ::MoveWindow(canvas_left_, side_w, content_top, std::max(0, half - gap / 2), editor_h,
+                         TRUE);
             ::ShowWindow(canvas_right_, SW_SHOW);
-            ::MoveWindow(canvas_right_, side_w + half + gap / 2, tab_h,
+            ::MoveWindow(canvas_right_, side_w + half + gap / 2, content_top,
                          std::max(0, editor_w - half - gap / 2), editor_h, TRUE);
         } else {
             ::ShowWindow(canvas_right_, SW_HIDE);
-            ::MoveWindow(canvas_left_, side_w, tab_h, editor_w, editor_h, TRUE);
+            ::MoveWindow(canvas_left_, side_w, content_top, editor_w, editor_h, TRUE);
         }
 
         if (bot_h > 0) {
             ::ShowWindow(bottom_hwnd_, SW_SHOW);
-            ::MoveWindow(bottom_hwnd_, side_w, tab_h + editor_h, editor_w, bot_h, TRUE);
+            ::MoveWindow(bottom_hwnd_, side_w, content_top + editor_h, editor_w, bot_h, TRUE);
         } else {
             ::ShowWindow(bottom_hwnd_, SW_HIDE);
         }
@@ -2524,12 +2817,14 @@ class MainWindow {
             refresh_sidebar();
             layout_children();
             sync_menu_checks();
+            invalidate_toolbar();
             break;
         case kCmdViewSideFunctions:
             side_mode_ = (side_mode_ == SideMode::Functions) ? SideMode::None : SideMode::Functions;
             refresh_sidebar();
             layout_children();
             sync_menu_checks();
+            invalidate_toolbar();
             break;
         case kCmdViewBottomPanel:
             show_bottom_panel_ = !show_bottom_panel_;
@@ -2562,6 +2857,8 @@ class MainWindow {
             settings_.dark_mode = !settings_.dark_mode;
             apply_dark_titlebar();
             sync_menu_checks();
+            update_toolbar_theme_tooltip();
+            invalidate_toolbar();
             invalidate_canvases();
             break;
         case kCmdViewLineNumbers:
@@ -2668,7 +2965,8 @@ class MainWindow {
                 L"NotEdit C++20 (v0.7.1 — Full Parity)\n以現代 C++20 與原生 Windows Win32 "
                 L"API 重新改寫。\n\n"
                 L"支援資料夾工作區與函式清單側邊欄、跨檔尋找／取代背景面板、分割檢視與並"
-                L"排 Diff (F7/F8)、工作階段與當機自動還原。",
+                L"排 Diff (F7/F8)、工作階段與當機自動還原，並內建 28 枚 Fluent 風格高 DPI "
+                L"SVG 向量圖示集與 GDI+ 工具列。",
                 L"關於 NotEdit C++20", MB_ICONINFORMATION | MB_OK);
             break;
         default:
@@ -3612,11 +3910,14 @@ class MainWindow {
             case WM_DPICHANGED: {
                 self->dpi_ = HIWORD(wp);
                 const auto* suggested = reinterpret_cast<const RECT*>(lp);
+                self->icon_registry_.clear_cache();
                 self->rebuild_fonts();
                 ::SetWindowPos(hwnd, nullptr, suggested->left, suggested->top,
                                suggested->right - suggested->left,
                                suggested->bottom - suggested->top, SWP_NOZORDER | SWP_NOACTIVATE);
                 self->layout_children();
+                self->refresh_toolbar_tooltips();
+                self->invalidate_toolbar();
                 self->invalidate_canvases();
                 return 0;
             }
@@ -3734,6 +4035,104 @@ class MainWindow {
                 ::KillTimer(hwnd, kTimerCaret);
                 ::KillTimer(hwnd, kTimerRecovery);
                 ::PostQuitMessage(0);
+                return 0;
+            default:
+                break;
+            }
+        }
+        return ::DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    static LRESULT CALLBACK toolbar_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        MainWindow* self = nullptr;
+        if (msg == WM_NCCREATE) {
+            const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+            self = static_cast<MainWindow*>(cs->lpCreateParams);
+            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        } else {
+            self = reinterpret_cast<MainWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        }
+
+        if (self != nullptr) {
+            switch (msg) {
+            case WM_ERASEBKGND:
+                return 1;
+            case WM_PAINT: {
+                PAINTSTRUCT ps{};
+                HDC hdc = ::BeginPaint(hwnd, &ps);
+                RECT rc{};
+                ::GetClientRect(hwnd, &rc);
+                self->paint_toolbar(hdc, rc);
+                ::EndPaint(hwnd, &ps);
+                return 0;
+            }
+            case WM_MOUSEMOVE: {
+                if (!self->toolbar_tracking_mouse_) {
+                    TRACKMOUSEEVENT tme{};
+                    tme.cbSize = sizeof(tme);
+                    tme.dwFlags = TME_LEAVE;
+                    tme.hwndTrack = hwnd;
+                    if (::TrackMouseEvent(&tme) != FALSE) {
+                        self->toolbar_tracking_mouse_ = true;
+                    }
+                }
+                const int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
+                const int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
+                const int hit = self->hit_test_toolbar_button(x, y);
+                if (hit != self->toolbar_hover_idx_) {
+                    self->toolbar_hover_idx_ = hit;
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            case WM_MOUSELEAVE:
+                self->toolbar_tracking_mouse_ = false;
+                if (self->toolbar_hover_idx_ != -1) {
+                    self->toolbar_hover_idx_ = -1;
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            case WM_LBUTTONDOWN: {
+                const int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
+                const int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
+                const int hit = self->hit_test_toolbar_button(x, y);
+                if (hit >= 0) {
+                    self->toolbar_press_idx_ = hit;
+                    self->toolbar_hover_idx_ = hit;
+                    ::SetCapture(hwnd);
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
+            case WM_LBUTTONUP: {
+                if (self->toolbar_press_idx_ >= 0) {
+                    const int pressed = self->toolbar_press_idx_;
+                    self->toolbar_press_idx_ = -1;
+                    if (::GetCapture() == hwnd) {
+                        ::ReleaseCapture();
+                    }
+                    const int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
+                    const int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
+                    const int hit = self->hit_test_toolbar_button(x, y);
+                    self->toolbar_hover_idx_ = hit;
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                    if (hit == pressed && pressed < static_cast<int>(std::size(kToolbarItems)) &&
+                        !kToolbarItems[pressed].is_separator) {
+                        UINT cmd = kToolbarItems[pressed].cmd;
+                        if (cmd == kCmdXfJsonPretty && !self->tabs_.empty() &&
+                            self->active_tab().language == "xml") {
+                            cmd = kCmdXfXmlPretty;
+                        }
+                        self->handle_command(cmd);
+                    }
+                }
+                return 0;
+            }
+            case WM_CAPTURECHANGED:
+                if (self->toolbar_press_idx_ != -1) {
+                    self->toolbar_press_idx_ = -1;
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                }
                 return 0;
             default:
                 break;
@@ -3977,6 +4376,12 @@ class MainWindow {
     HINSTANCE hinst_{nullptr};
     HWND hwnd_{nullptr};
     HMENU menu_bar_{nullptr};
+    SvgIconRegistry icon_registry_{};
+    HWND toolbar_hwnd_{nullptr};
+    HWND tooltip_hwnd_{nullptr};
+    int toolbar_hover_idx_{-1};
+    int toolbar_press_idx_{-1};
+    bool toolbar_tracking_mouse_{false};
     HWND tab_hwnd_{nullptr};
     HWND status_hwnd_{nullptr};
     HWND side_hwnd_{nullptr};
