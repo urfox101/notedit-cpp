@@ -71,6 +71,7 @@ constexpr int kIdCanvasRight = 1004;
 constexpr int kIdSidebar = 1005;
 constexpr int kIdBottomList = 1006;
 constexpr int kIdToolbar = 1007;
+constexpr int kIdFuncFilter = 1008;
 constexpr UINT_PTR kTimerCaret = 2001;
 constexpr UINT_PTR kTimerRecovery = 2002;
 constexpr UINT kMsgFifDone = WM_APP + 101;
@@ -367,6 +368,7 @@ enum Cmd : UINT {
     kCmdSearchToggleDotNl,
     kCmdSearchMarkLinesOpt,
     kCmd2b1End,
+    kCmdFuncSort,  // function list: 排序 toggle
 };
 
 constexpr std::size_t kMaxRecentFiles = 20;
@@ -1529,6 +1531,11 @@ class MainWindow {
             ::CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
                               WS_CHILD | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, 0, 0, 0,
                               hwnd_, reinterpret_cast<HMENU>(kIdSidebar), hinst_, nullptr);
+        func_filter_edit_ = ::CreateWindowExW(
+            WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, hwnd_,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdFuncFilter)), hinst_, nullptr);
+        ::SendMessageW(func_filter_edit_, EM_SETCUEBANNER, TRUE,
+                       reinterpret_cast<LPARAM>(L"搜尋函式"));
         bottom_hwnd_ = ::CreateWindowExW(
             WS_EX_CLIENTEDGE, L"LISTBOX", L"",
             WS_CHILD | WS_VSCROLL | WS_HSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, 0, 0, 0,
@@ -2562,6 +2569,8 @@ class MainWindow {
             return check(search_dot_nl_);
         case kCmdSearchMarkLinesOpt:
             return check(mark_bookmarks_lines_);
+        case kCmdFuncSort:
+            return check(func_sorted_);
         case kCmdEncAsUtf8:
             return radio(tab.encoding == Encoding::Utf8);
         case kCmdEncAsUtf8Bom:
@@ -2801,6 +2810,119 @@ class MainWindow {
         }
     }
 
+    // ---------------------------------------------------------------- function list
+    /// Rows of the function list: a tree (classes, then indented members) or, with 排序,
+    /// a flat alphabetical list; the filter box keeps rows whose name contains its text.
+    void fill_function_list() {
+        ::SendMessageW(side_hwnd_, LB_RESETCONTENT, 0, 0);
+        func_rows_.clear();
+        wchar_t fbuf[256]{};
+        if (func_filter_edit_ != nullptr) {
+            ::GetWindowTextW(func_filter_edit_, fbuf, 256);
+        }
+        std::wstring filter = fbuf;
+        std::transform(filter.begin(), filter.end(), filter.begin(),
+                       [](wchar_t c) { return static_cast<wchar_t>(::towlower(c)); });
+        std::vector<std::size_t> order(side_symbols_.size());
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            order[i] = i;
+        }
+        if (func_sorted_) {
+            std::stable_sort(order.begin(), order.end(), [this](std::size_t a, std::size_t b) {
+                return side_symbols_[a].name < side_symbols_[b].name;
+            });
+        }
+        for (const std::size_t i : order) {
+            const auto& sym = side_symbols_[i];
+            std::wstring name = to_wide(sym.name);
+            if (!filter.empty()) {
+                std::wstring low = name;
+                std::transform(low.begin(), low.end(), low.begin(),
+                               [](wchar_t c) { return static_cast<wchar_t>(::towlower(c)); });
+                if (low.find(filter) == std::wstring::npos) {
+                    continue;
+                }
+            }
+            const bool parent = !func_sorted_ && i + 1 < side_symbols_.size() &&
+                                side_symbols_[i + 1].depth > sym.depth;
+            std::wstring label(func_sorted_ ? 0 : sym.depth * 4, L' ');
+            label += parent ? L"▾ " : L"  ";
+            label += name;
+            ::SendMessageW(side_hwnd_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            func_rows_.push_back(i);
+        }
+        if (func_rows_.empty()) {
+            ::SendMessageW(side_hwnd_, LB_ADDSTRING, 0,
+                           reinterpret_cast<LPARAM>(side_symbols_.empty()
+                                                        ? L"（目前文件無偵測到的函式）"
+                                                        : L"（沒有符合的函式）"));
+        }
+        func_caret_row_ = -2;
+        highlight_function_at_caret();
+    }
+
+    /// Cheap change signature of the active document (length, lines, content hash).
+    std::size_t func_signature() {
+        if (tabs_.empty()) {
+            return 0;
+        }
+        const auto& b = active_tab().buffer;
+        const std::string& s = b.text();
+        const std::size_t h = s.size() <= (4U << 20) ? std::hash<std::string>{}(s) : s.size();
+        return h ^ (b.line_count() * 0x9E3779B97F4A7C15ULL);
+    }
+
+    /// Debounced refresh (called from the caret timer): rebuild once the text has stayed
+    /// unchanged for one tick; also keeps the symbol containing the caret selected.
+    void tick_function_list() {
+        if (side_mode_ != SideMode::Functions || tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        const std::size_t sig = func_signature();
+        if (sig != func_sig_seen_) {
+            func_sig_seen_ = sig;
+        } else if (sig != func_sig_built_) {
+            refresh_sidebar();
+            return;
+        }
+        highlight_function_at_caret();
+    }
+
+    void highlight_function_at_caret() {
+        if (tabs_.empty() || func_rows_.empty()) {
+            return;
+        }
+        const auto& tab = active_tab();
+        const std::size_t line =
+            tab.buffer.char_to_line(tab.buffer.selections()[tab.buffer.primary_selection()].head);
+        int best = -1;
+        std::size_t best_line = 0;
+        for (std::size_t r = 0; r < func_rows_.size(); ++r) {
+            const std::size_t l = side_symbols_[func_rows_[r]].line;
+            if (l <= line && (best < 0 || l >= best_line)) {
+                best = static_cast<int>(r);
+                best_line = l;
+            }
+        }
+        if (best != func_caret_row_) {
+            func_caret_row_ = best;
+            ::SendMessageW(side_hwnd_, LB_SETCURSEL, static_cast<WPARAM>(best), 0);
+        }
+    }
+
+    void jump_to_function_row(std::size_t row) {
+        if (row >= func_rows_.size() || tabs_.empty()) {
+            return;
+        }
+        const std::size_t line = side_symbols_[func_rows_[row]].line;
+        auto& tab = active_tab();
+        tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
+        ensure_line_visible(tab, line);
+        ensure_caret_visible();
+        sync_tabs_ui();
+        ::SetFocus(active_canvas());
+    }
+
     void refresh_sidebar() {
         if (side_hwnd_ == nullptr) {
             return;
@@ -2831,17 +2953,10 @@ class MainWindow {
         } else if (side_mode_ == SideMode::Functions && !tabs_.empty()) {
             const auto& tab = active_tab();
             side_symbols_ = workspace::extract_symbols(tab.language, tab.buffer.text());
-            if (side_symbols_.empty()) {
-                ::SendMessageW(side_hwnd_, LB_ADDSTRING, 0,
-                               reinterpret_cast<LPARAM>(L"（目前文件無偵測到的函式／標題）"));
-                return;
-            }
-            for (const auto& sym : side_symbols_) {
-                std::wstring label(sym.depth * 2, L' ');
-                label += to_wide(sym.name) + L"  (L" + std::to_wstring(sym.line + 1) + L")";
-                ::SendMessageW(side_hwnd_, LB_ADDSTRING, 0,
-                               reinterpret_cast<LPARAM>(label.c_str()));
-            }
+            func_sig_built_ = func_signature();
+            func_sig_seen_ = func_sig_built_;
+            fill_function_list();
+            return;
         } else if (side_mode_ == SideMode::DocList) {
             for (const auto& t : tabs_) {
                 const std::wstring label = (t.is_dirty() ? L"* " : L"   ") + t.tab_title();
@@ -3514,9 +3629,16 @@ class MainWindow {
             layout_incremental_bar(0, content_top + total_h, rc.right);
         }
 
+        const int filter_h = (side_w > 0 && side_mode_ == SideMode::Functions) ? dpi_scale(26) : 0;
+        if (func_filter_edit_ != nullptr) {
+            ::ShowWindow(func_filter_edit_, filter_h > 0 ? SW_SHOW : SW_HIDE);
+            if (filter_h > 0) {
+                ::MoveWindow(func_filter_edit_, 0, content_top, side_w, filter_h, TRUE);
+            }
+        }
         if (side_w > 0) {
             ::ShowWindow(side_hwnd_, SW_SHOW);
-            ::MoveWindow(side_hwnd_, 0, content_top, side_w, total_h, TRUE);
+            ::MoveWindow(side_hwnd_, 0, content_top + filter_h, side_w, total_h - filter_h, TRUE);
         } else {
             ::ShowWindow(side_hwnd_, SW_HIDE);
         }
@@ -5829,6 +5951,11 @@ class MainWindow {
         } else if (side_mode_ == SideMode::DocList) {
             menu_add(m, kCmdSideOpen, L"切換到此文件");
             menu_sep(m);
+        } else if (side_mode_ == SideMode::Functions) {
+            menu_add(m, kCmdFuncSort, L"排序");
+            menu_add(m, kCmdSideRefresh, L"重新載入");
+            track_popup(m, pt);
+            return;
         }
         menu_add(m, kCmdSideRefresh, L"重新整理");
         track_popup(m, pt);
@@ -6206,7 +6333,8 @@ class MainWindow {
         if (!dark) {
             return 0;
         }
-        const bool is_panel = ctl == side_hwnd_ || ctl == bottom_hwnd_ || ctl == inc_edit_;
+        const bool is_panel = ctl == side_hwnd_ || ctl == bottom_hwnd_ || ctl == inc_edit_ ||
+                              ctl == func_filter_edit_;
         ::SetTextColor(dc, frame_fg());
         ::SetBkColor(dc, is_panel ? to_colorref(chrome().palette.background) : frame_bg());
         return reinterpret_cast<LRESULT>(is_panel ? panel_bg_brush_ : frame_bg_brush_);
@@ -6675,6 +6803,12 @@ class MainWindow {
                 return true;
             case kCmdSearchMarkLinesOpt:
                 mark_bookmarks_lines_ = !mark_bookmarks_lines_;
+                return true;
+            case kCmdFuncSort:
+                func_sorted_ = !func_sorted_;
+                if (side_mode_ == SideMode::Functions) {
+                    fill_function_list();
+                }
                 return true;
             case kCmdSearchCount: {
                 const std::size_t n = count_in_document(needle, opts);
@@ -10761,6 +10895,12 @@ class MainWindow {
                     }
                     return 0;
                 }
+                if (id == kIdFuncFilter && code == EN_CHANGE) {
+                    if (self->side_mode_ == SideMode::Functions) {
+                        self->fill_function_list();
+                    }
+                    return 0;
+                }
                 if (id == kIdSidebar) {
                     const LRESULT sel = ::SendMessageW(self->side_hwnd_, LB_GETCURSEL, 0, 0);
                     if (sel != LB_ERR) {
@@ -10783,15 +10923,8 @@ class MainWindow {
                                 self->open_file_path(row.path);
                                 ::SetFocus(self->active_canvas());
                             }
-                        } else if (self->side_mode_ == SideMode::Functions &&
-                                   code == LBN_SELCHANGE && idx < self->side_symbols_.size()) {
-                            const std::size_t line = self->side_symbols_[idx].line;
-                            auto& tab = self->active_tab();
-                            tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
-                            self->ensure_line_visible(tab, line);
-                            self->ensure_caret_visible();
-                            self->sync_tabs_ui();
-                            ::SetFocus(self->active_canvas());
+                        } else if (self->side_mode_ == SideMode::Functions && code == LBN_DBLCLK) {
+                            self->jump_to_function_row(idx);
                         }
                     }
                     return 0;
@@ -10881,6 +11014,7 @@ class MainWindow {
                         self->doc_map_last_top_ = self->active_tab().top_line;
                         self->refresh_doc_map();
                     }
+                    self->tick_function_list();
                 } else if (wp == kTimerRecovery) {
                     self->write_periodic_recovery();
                 }
@@ -11375,6 +11509,13 @@ class MainWindow {
     bool mark_bookmarks_lines_{false};
     std::vector<int> fif_hit_tab_{};          // per result hit: open-tab index, -1 = file on disk
     std::vector<std::size_t> fif_hit_len_{};  // per result hit: match length in characters
+    // pass 2b-2a: function list
+    HWND func_filter_edit_{nullptr};
+    std::vector<std::size_t> func_rows_{};  // list row -> side_symbols_ index
+    bool func_sorted_{false};
+    int func_caret_row_{-2};
+    std::size_t func_sig_seen_{0};
+    std::size_t func_sig_built_{0};
 };
 
 } // namespace
