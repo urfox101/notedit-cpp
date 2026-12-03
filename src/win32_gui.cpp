@@ -10,6 +10,7 @@
 #include "notedit/fmt.hpp"
 #include "notedit/hash.hpp"
 #include "notedit/hex.hpp"
+#include "notedit/lineops.hpp"
 #include "notedit/highlight.hpp"
 #include "notedit/preview.hpp"
 #include "notedit/recovery.hpp"
@@ -341,6 +342,31 @@ enum Cmd : UINT {
     kCmdViewToggleFold,
     kCmdChevron,
     kCmdMacroToggle,  // Ctrl+Shift+R: start or stop recording (not in a menu, never greyed)
+    // pass 2b-1: core text APIs
+    kCmdCaseProperBlend = 6800,
+    kCmdCaseSentenceBlend,
+    kCmdLineSortCiDesc,
+    kCmdLineSortLenDesc,
+    kCmdLineSortIntAsc,
+    kCmdLineSortIntDesc,
+    kCmdLineSortDotAsc,
+    kCmdLineSortDotDesc,
+    kCmdLineSortCommaAsc,
+    kCmdLineSortCommaDesc,
+    kCmdLineSortRandom,
+    kCmdLineRemoveConsecDup,
+    kCmdCommentSet,
+    kCmdCommentRemove,
+    kCmdWsEolToSpace,
+    kCmdWsTrimEolToSpace,
+    kCmdWsLeadingSpaceToTab,
+    kCmdSearchFindAllCurrent,
+    kCmdSearchFindAllOpen,
+    kCmdSearchReplaceInSel,
+    kCmdSearchToggleExtended,
+    kCmdSearchToggleDotNl,
+    kCmdSearchMarkLinesOpt,
+    kCmd2b1End,
 };
 
 constexpr std::size_t kMaxRecentFiles = 20;
@@ -1979,13 +2005,16 @@ class MainWindow {
         menu_add(e_case, kCmdEditUpper, L"轉為大寫(&U)\tCtrl+Shift+U");
         menu_add(e_case, kCmdEditLower, L"轉為小寫(&L)\tCtrl+U");
         menu_add(e_case, kCmdEditProperCase, L"每字首字大寫 (Proper Case)");
+        menu_add(e_case, kCmdCaseProperBlend, L"每字首字大寫 (保留其他大寫)");
         menu_add(e_case, kCmdEditSentenceCase, L"句首大寫 (Sentence case)");
+        menu_add(e_case, kCmdCaseSentenceBlend, L"句首大寫 (保留其他大寫)");
         menu_add(e_case, kCmdEditInvertCase, L"大小寫反轉");
         menu_add(e_case, kCmdEditRandomCase, L"隨機大小寫");
         HMENU e_line = menu_sub(e, L"行操作");
         menu_add(e_line, kCmdEditDupLine, L"複製目前行\tCtrl+D");
         menu_add(e_line, kCmdEditDelLine, L"刪除目前行\tCtrl+Shift+L");
         menu_add(e_line, kCmdXfUnique, L"移除重複行");
+        menu_add(e_line, kCmdLineRemoveConsecDup, L"移除連續重複行");
         menu_add(e_line, kCmdEditSplitLines, L"分割行\tCtrl+I");
         menu_add(e_line, kCmdEditJoinLines, L"合併行\tCtrl+J");
         menu_add(e_line, kCmdEditMoveLineUp, L"上移目前行\tCtrl+Shift+Up");
@@ -1999,9 +2028,20 @@ class MainWindow {
         menu_add(e_line, kCmdXfSortDesc, L"依字典順序遞減排序行");
         menu_add(e_line, kCmdXfSortNatural, L"依自然順序排序行");
         menu_add(e_line, kCmdEditSortCiAsc, L"依字典順序遞增排序行 (忽略大小寫)");
+        menu_add(e_line, kCmdLineSortCiDesc, L"依字典順序遞減排序行 (忽略大小寫)");
         menu_add(e_line, kCmdEditSortLenAsc, L"依長度遞增排序行");
+        menu_add(e_line, kCmdLineSortLenDesc, L"依長度遞減排序行");
+        menu_add(e_line, kCmdLineSortIntAsc, L"依整數遞增排序行");
+        menu_add(e_line, kCmdLineSortIntDesc, L"依整數遞減排序行");
+        menu_add(e_line, kCmdLineSortDotAsc, L"依小數 (句點) 遞增排序行");
+        menu_add(e_line, kCmdLineSortDotDesc, L"依小數 (句點) 遞減排序行");
+        menu_add(e_line, kCmdLineSortCommaAsc, L"依小數 (逗號) 遞增排序行");
+        menu_add(e_line, kCmdLineSortCommaDesc, L"依小數 (逗號) 遞減排序行");
+        menu_add(e_line, kCmdLineSortRandom, L"隨機排序行");
         HMENU e_comment = menu_sub(e, L"註解/取消註解");
         menu_add(e_comment, kCmdEditToggleComment, L"切換單行註解\tCtrl+Q");
+        menu_add(e_comment, kCmdCommentSet, L"設定單行註解\tCtrl+K");
+        menu_add(e_comment, kCmdCommentRemove, L"取消單行註解\tCtrl+Shift+K");
         menu_add(e_comment, kCmdEditBlockComment, L"區塊註解\tCtrl+Shift+Q");
         menu_add(e_comment, kCmdEditBlockUncomment, L"取消區塊註解");
         HMENU e_auto = menu_sub(e, L"自動完成");
@@ -2014,9 +2054,12 @@ class MainWindow {
         menu_add(e_blank, kCmdXfTrimTrail, L"移除行尾空白");
         menu_add(e_blank, kCmdXfTrimLead, L"移除行首空白");
         menu_add(e_blank, kCmdEditTrimBoth, L"移除行首與行尾空白");
+        menu_add(e_blank, kCmdWsEolToSpace, L"EOL 轉為空白");
+        menu_add(e_blank, kCmdWsTrimEolToSpace, L"移除首尾空白並將 EOL 轉為空白");
         menu_sep(e_blank);
         menu_add(e_blank, kCmdXfTabToSpace, L"TAB 轉為空白");
         menu_add(e_blank, kCmdXfSpaceToTab, L"空白轉為 TAB (全部)");
+        menu_add(e_blank, kCmdWsLeadingSpaceToTab, L"空白轉為 TAB (僅行首)");
         HMENU e_conv = menu_sub(e, L"文字轉換");
         menu_add(e_conv, kCmdXfFullwidth, L"半形轉全形");
         menu_add(e_conv, kCmdXfHalfwidth, L"全形轉半形");
@@ -2046,6 +2089,11 @@ class MainWindow {
         menu_add(s, kCmdSearchResults, L"搜尋結果視窗\tF7");
         menu_add(s, kCmdSearchUndoRif, L"復原檔案取代 (.bak)");
         menu_add(s, kCmdSearchToggleRegex, L"使用規則運算式搜尋 (Regex)");
+        menu_add(s, kCmdSearchToggleExtended, L"延伸模式 (\\n \\r \\t \\0 \\x...)");
+        menu_add(s, kCmdSearchToggleDotNl, L". 可比對換行字元");
+        menu_add(s, kCmdSearchReplaceInSel, L"在選取範圍內全部取代");
+        menu_add(s, kCmdSearchFindAllCurrent, L"在目前文件中尋找全部");
+        menu_add(s, kCmdSearchFindAllOpen, L"在所有已開啟的文件中尋找全部");
         menu_sep(s);
         menu_add(s, kCmdSearchGotoLine, L"到(&G)...\tCtrl+G");
         menu_add(s, kCmdSearchGotoBracket, L"到對應括號(&M)\tCtrl+B");
@@ -2053,6 +2101,7 @@ class MainWindow {
         menu_add(s, kCmdSearchMark, L"標記(&K)...");
         menu_add(s, kCmdSearchMarkAll, L"全部標記");
         menu_add(s, kCmdSearchCount, L"計數");
+        menu_add(s, kCmdSearchMarkLinesOpt, L"全部標記時一併加上書籤");
         append_style_menus(s);
         menu_sep(s);
         HMENU s_bm = menu_sub(s, L"書籤");
@@ -2292,24 +2341,9 @@ class MainWindow {
     /// Commands that exist in the menu but are implemented by another module in pass 2.
     static bool is_pass2_stub(UINT id) noexcept {
         switch (id) {
-        case kCmdEditUpper:
-        case kCmdEditLower:
-        case kCmdEditProperCase:
-        case kCmdEditSentenceCase:
-        case kCmdEditInvertCase:
-        case kCmdEditRandomCase:
-        case kCmdEditBlockComment:
-        case kCmdEditBlockUncomment:
         case kCmdEditAutoComplete:
         case kCmdEditColumnEditor:
-        case kCmdEditSplitLines:
-        case kCmdEditBlankAbove:
-        case kCmdEditBlankBelow:
-        case kCmdEditSortCiAsc:
-        case kCmdEditSortLenAsc:
         case kCmdSearchMark:
-        case kCmdSearchMarkAll:
-        case kCmdSearchCount:
         case kCmdViewSummary:
         case kCmdWinWindows:
         case kCmdSetPrefs:
@@ -2336,6 +2370,40 @@ class MainWindow {
         const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
         const bool has_sel = !sel.is_empty();
         const std::size_t idx = tab_index_for_pane(active_pane_);
+        {
+            const auto cs = lineops::comment_style_for(tab.language);
+            switch (id) {
+            case kCmdEditUpper:
+            case kCmdEditLower:
+            case kCmdEditProperCase:
+            case kCmdCaseProperBlend:
+            case kCmdEditSentenceCase:
+            case kCmdCaseSentenceBlend:
+            case kCmdEditInvertCase:
+            case kCmdEditRandomCase:
+            case kCmdSearchReplaceInSel:
+                return editable && has_sel;
+            case kCmdEditToggleComment:
+            case kCmdCommentSet:
+            case kCmdCommentRemove:
+                return editable && !cs.empty();
+            case kCmdEditBlockComment:
+            case kCmdEditBlockUncomment:
+                return editable && cs.has_block();
+            case kCmdSearchFindAllCurrent:
+            case kCmdSearchFindAllOpen:
+            case kCmdSearchCount:
+            case kCmdSearchMarkAll:
+                return text && find_buf_[0] != L'\0';
+            default:
+                if (id >= kCmdCaseProperBlend && id < kCmd2b1End &&
+                    id != kCmdSearchToggleExtended && id != kCmdSearchToggleDotNl &&
+                    id != kCmdSearchMarkLinesOpt) {
+                    return editable;
+                }
+                break;
+            }
+        }
         switch (id) {
         case kCmdEditUndo:
             return tab.hex_mode ? (tab.hex_buf.has_value() && tab.hex_buf->can_undo())
@@ -2490,6 +2558,12 @@ class MainWindow {
             return check(vo.show_wrap_symbol);
         case kCmdViewDocMap:
             return check(settings_.show_doc_map);
+        case kCmdSearchToggleExtended:
+            return check(search_extended_);
+        case kCmdSearchToggleDotNl:
+            return check(search_dot_nl_);
+        case kCmdSearchMarkLinesOpt:
+            return check(mark_bookmarks_lines_);
         case kCmdEncAsUtf8:
             return radio(tab.encoding == Encoding::Utf8);
         case kCmdEncAsUtf8Bom:
@@ -2623,6 +2697,10 @@ class MainWindow {
             {FCONTROL | FSHIFT | FVIRTKEY, 'U', kCmdEditUpper},
             {FCONTROL | FVIRTKEY, 'U', kCmdEditLower},
             {FCONTROL | FVIRTKEY, 'I', kCmdEditSplitLines},
+        {FCONTROL | FVIRTKEY, 'K', kCmdCommentSet},
+        {FCONTROL | FSHIFT | FVIRTKEY, 'K', kCmdCommentRemove},
+        {FCONTROL | FALT | FVIRTKEY, VK_RETURN, kCmdEditBlankAbove},
+        {FCONTROL | FALT | FSHIFT | FVIRTKEY, VK_RETURN, kCmdEditBlankBelow},
             {FALT | FVIRTKEY, 'C', kCmdEditColumnEditor},
             // 搜尋
             {FCONTROL | FVIRTKEY, 'F', kCmdSearchFind},
@@ -3666,10 +3744,16 @@ class MainWindow {
                            reinterpret_cast<LPARAM>(L"找不到任何符合項目。"));
             return;
         }
-        for (const auto& h : fif_hits_) {
+        fif_hit_tab_.assign(fif_hits_.size(), -1);
+        fif_hit_len_.assign(fif_hits_.size(), 0);
+        for (std::size_t i = 0; i < fif_hits_.size(); ++i) {
+            const auto& h = fif_hits_[i];
             const std::wstring row = h.path.wstring() + L":" + std::to_wstring(h.line) + L":" +
                                      std::to_wstring(h.col) + L"  " + to_wide(h.preview);
-            ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
+            const LRESULT at =
+                ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
+            ::SendMessageW(bottom_hwnd_, LB_SETITEMDATA, static_cast<WPARAM>(at),
+                           static_cast<LPARAM>(i + 1));
         }
     }
 
@@ -5701,16 +5785,33 @@ class MainWindow {
         return s;
     }
 
-    void open_result_hit(std::size_t idx) {
+    /// `row` is a results-list row; its item data holds hit index + 1 (0 = header row).
+    void open_result_hit(std::size_t row) {
+        const LRESULT data =
+            ::SendMessageW(bottom_hwnd_, LB_GETITEMDATA, static_cast<WPARAM>(row), 0);
+        if (data == LB_ERR || data <= 0) {
+            return;
+        }
+        const std::size_t idx = static_cast<std::size_t>(data - 1);
         if (idx >= fif_hits_.size()) {
             return;
         }
         const auto hit = fif_hits_[idx];
-        open_file_path(hit.path);
+        const int tab_no = idx < fif_hit_tab_.size() ? fif_hit_tab_[idx] : -1;
+        if (tab_no >= 0 && static_cast<std::size_t>(tab_no) < tabs_.size()) {
+            activate_tab(static_cast<std::size_t>(tab_no));
+        } else {
+            open_file_path(hit.path);
+        }
         auto& tab = active_tab();
         const std::size_t line =
             std::min(hit.line > 0 ? (hit.line - 1) : 0, tab.buffer.line_count() - 1);
-        tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
+        const std::size_t len = idx < fif_hit_len_.size() ? fif_hit_len_[idx] : 0;
+        const std::size_t c0 =
+            std::min(tab.buffer.line_to_char(line) + (hit.col > 0 ? hit.col - 1 : 0),
+                     tab.buffer.char_length());
+        tab.buffer.set_selections(
+            {Sel::range(c0, std::min(c0 + len, tab.buffer.char_length()))});
         ensure_line_visible(tab, line);
         ensure_caret_visible();
         sync_tabs_ui();
@@ -5958,6 +6059,427 @@ class MainWindow {
         }
     }
 
+    // ---------------------------------------------------------------- pass 2b-1: text APIs
+    /// Replaces the whole document as one undoable edit (keeps the caret where possible).
+    void replace_whole_text(DocumentTab& tab, const std::string& out) {
+        if (out == tab.buffer.text()) {
+            return;
+        }
+        const Sel ps = tab.buffer.selections()[tab.buffer.primary_selection()];
+        tab.buffer.apply_edits({TextEdit{0, tab.buffer.char_length(), out}}, EditKind::Other);
+        const std::size_t p = std::min(ps.head, tab.buffer.char_length());
+        tab.buffer.set_selections({Sel::caret(p)});
+    }
+
+    void apply_line_result(DocumentTab& tab, const lineops::LineEditResult& r) {
+        if (!r.changed()) {
+            return;
+        }
+        tab.buffer.apply_edits(r.edits, EditKind::Other);
+        tab.buffer.set_selections({r.selection});
+        ensure_caret_visible();
+        sync_tabs_ui();
+    }
+
+    lineops::LineRange primary_line_range(const DocumentTab& tab) const {
+        return lineops::lines_of_selection(tab.buffer,
+                                           tab.buffer.selections()[tab.buffer.primary_selection()]);
+    }
+
+    /// 轉換大小寫: converts every non-empty selection, one undo step, selections preserved.
+    void convert_case(const std::function<std::string(std::string_view)>& fn) {
+        if (tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        auto& tab = active_tab();
+        std::vector<SelEdit> edits;
+        const std::string& text = tab.buffer.text();
+        for (const Sel& s : tab.buffer.selections()) {
+            if (s.is_empty()) {
+                continue;  // Notepad++: no selection = nothing converted
+            }
+            const std::size_t b0 = utf8::char_to_byte(text, s.start());
+            const std::size_t b1 = utf8::char_to_byte(text, s.end());
+            SelEdit e;
+            e.start = s.start();
+            e.end = s.end();
+            e.text = fn(std::string_view(text).substr(b0, b1 - b0));
+            const std::size_t n = utf8::char_count(e.text);
+            const bool forward = s.head >= s.anchor;
+            e.anchor = forward ? 0 : n;
+            e.caret = forward ? n : 0;
+            edits.push_back(std::move(e));
+        }
+        if (edits.empty()) {
+            return;
+        }
+        apply_selection_edits(tab, std::move(edits), EditKind::Other);
+        sync_tabs_ui();
+    }
+
+    /// Sorting / line cleanup: the selected lines when the selection spans several lines,
+    /// otherwise the whole document (Notepad++ behaviour).
+    void transform_lines_or_document(const std::function<std::string(std::string_view)>& fn) {
+        if (tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        auto& tab = active_tab();
+        const auto range = primary_line_range(tab);
+        if (range.last > range.first) {
+            const std::size_t c0 = tab.buffer.line_to_char(range.first);
+            const std::size_t c1 =
+                tab.buffer.line_to_char(range.last) + utf8::char_count(tab.buffer.line_text(range.last));
+            const std::string& text = tab.buffer.text();
+            const std::size_t b0 = utf8::char_to_byte(text, c0);
+            const std::size_t b1 = utf8::char_to_byte(text, c1);
+            std::string out = fn(std::string_view(text).substr(b0, b1 - b0));
+            // The block excludes its final line break; drop one a function may have appended.
+            if (!out.empty() && out.back() == '\n') {
+                out.pop_back();
+                if (!out.empty() && out.back() == '\r') {
+                    out.pop_back();
+                }
+            }
+            if (out == text.substr(b0, b1 - b0)) {
+                return;
+            }
+            tab.buffer.apply_edits({TextEdit{c0, c1, out}}, EditKind::Other);
+            tab.buffer.set_selections({Sel::range(c0, c0 + utf8::char_count(out))});
+        } else {
+            replace_whole_text(tab, fn(tab.buffer.text()));
+        }
+        ensure_caret_visible();
+        sync_tabs_ui();
+    }
+
+    void sort_lines_cmd(textops::LineSort mode) {
+        const auto seed = static_cast<std::uint32_t>(::GetTickCount());
+        transform_lines_or_document(
+            [mode, seed](std::string_view s) { return textops::sort_lines(s, mode, seed); });
+    }
+
+    /// 切換/設定/取消單行註解 (0 toggle, 1 set, 2 remove).
+    void line_comment_cmd(int op) {
+        if (tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        auto& tab = active_tab();
+        const auto cs = lineops::comment_style_for(tab.language);
+        if (cs.empty()) {
+            ::MessageBeep(MB_ICONWARNING);
+            return;
+        }
+        const auto range = primary_line_range(tab);
+        apply_line_result(tab, op == 0   ? lineops::toggle_line_comment(tab.buffer, range, cs)
+                               : op == 1 ? lineops::set_line_comment(tab.buffer, range, cs)
+                                         : lineops::remove_line_comment(tab.buffer, range, cs));
+    }
+
+    void block_comment_cmd(bool comment) {
+        if (tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        auto& tab = active_tab();
+        const auto cs = lineops::comment_style_for(tab.language);
+        if (!cs.has_block()) {
+            ::MessageBeep(MB_ICONWARNING);
+            return;
+        }
+        const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
+        apply_line_result(tab, comment ? lineops::block_comment(tab.buffer, s.start(), s.end(), cs)
+                                       : lineops::block_uncomment(tab.buffer, s.start(), s.end(), cs));
+    }
+
+    /// Width used by 分割行: the edge column when set, else the visible text width.
+    std::size_t split_width() {
+        if (view_opts_.edge_column > 0) {
+            return static_cast<std::size_t>(view_opts_.edge_column);
+        }
+        RECT rc{};
+        ::GetClientRect(active_canvas(), &rc);
+        const int w = rc.right - text_origin_x(active_tab()) - dpi_scale(4);
+        return static_cast<std::size_t>(std::max(10, w / std::max(1, char_w_)));
+    }
+
+    void status_message(const std::wstring& msg) {
+        ::SendMessageW(status_hwnd_, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(msg.c_str()));
+    }
+
+    /// 計數 — number of matches of `pattern` in the active document.
+    std::size_t count_in_document(const std::string& pattern, const search::SearchOptions& opts) {
+        if (tabs_.empty() || active_tab().hex_mode || pattern.empty()) {
+            return 0;
+        }
+        const auto q = search::compile(pattern, opts);
+        return search::count_matches(q, active_tab().buffer.text());
+    }
+
+    /// 標記全部 — marks every match (mark style 1); optionally bookmarks the matching lines.
+    std::size_t mark_all_matches(const std::string& pattern, const search::SearchOptions& opts,
+                                 bool bookmark_lines) {
+        if (tabs_.empty() || active_tab().hex_mode || pattern.empty()) {
+            return 0;
+        }
+        auto& tab = active_tab();
+        const auto q = search::compile(pattern, opts);
+        const std::string& text = tab.buffer.text();
+        const auto hits = search::find_all(q, text);
+        auto& st = refresh_fold_cache(tab);
+        refresh_marks(tab);
+        auto& ranges = st.mark_ranges[0];
+        for (const auto& h : hits) {
+            if (h.end > h.start) {
+                ranges.emplace_back(utf8::byte_to_char(text, h.start),
+                                    utf8::byte_to_char(text, h.end));
+            }
+        }
+        std::sort(ranges.begin(), ranges.end());
+        if (bookmark_lines) {
+            for (const std::size_t l : search::matching_lines(q, text)) {
+                tab.bookmarks.insert(l);
+            }
+        }
+        invalidate_canvases();
+        return hits.size();
+    }
+
+    /// 在選取範圍內全部取代 — returns the number of replacements.
+    std::size_t replace_in_selection(const std::string& pattern, const std::string& replacement,
+                                     const search::SearchOptions& opts) {
+        if (tabs_.empty() || active_tab().hex_mode || pattern.empty()) {
+            return 0;
+        }
+        auto& tab = active_tab();
+        const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
+        if (s.is_empty()) {
+            return 0;
+        }
+        const auto q = search::compile(pattern, opts);
+        const std::string& text = tab.buffer.text();
+        const std::size_t b0 = utf8::char_to_byte(text, s.start());
+        const std::size_t b1 = utf8::char_to_byte(text, s.end());
+        const auto res = search::replace_all_in_range(q, text, b0, b1,
+                                                      effective_replacement(replacement, opts),
+                                                      opts.use_regex);
+        if (res.replacements == 0) {
+            return 0;
+        }
+        // Only the selected range changed: replace exactly that span.
+        const std::size_t c0 = s.start();
+        const std::string piece = res.text.substr(b0, res.range_end - b0);
+        tab.buffer.apply_edits({TextEdit{c0, s.end(), piece}}, EditKind::Other);
+        tab.buffer.set_selections({Sel::range(c0, c0 + utf8::char_count(piece))});
+        sync_tabs_ui();
+        return res.replacements;
+    }
+
+    /// 在目前文件 / 所有已開啟的文件中尋找全部 → bottom results panel, Notepad++ layout.
+    std::size_t find_all_in_documents(const std::string& pattern, const search::SearchOptions& opts,
+                                      bool all_open) {
+        if (pattern.empty() || tabs_.empty()) {
+            return 0;
+        }
+        const auto q = search::compile(pattern, opts);
+        std::vector<std::size_t> docs;
+        if (all_open) {
+            for (std::size_t i = 0; i < tabs_.size(); ++i) {
+                docs.push_back(i);
+            }
+        } else {
+            docs.push_back(active_index());
+        }
+        struct Row {
+            std::wstring text;
+            LPARAM data;
+        };
+        std::vector<Row> rows;
+        fif_hits_.clear();
+        fif_hit_tab_.clear();
+        fif_hit_len_.clear();
+        std::size_t total = 0;
+        std::size_t files = 0;
+        for (const std::size_t ti : docs) {
+            const auto& t = tabs_[ti];
+            if (t.hex_mode) {
+                continue;
+            }
+            const std::string& text = t.buffer.text();
+            const auto hits = search::find_all(q, text);
+            if (hits.empty()) {
+                continue;
+            }
+            ++files;
+            total += hits.size();
+            const std::wstring name = t.path.empty() ? t.tab_title() : t.path.wstring();
+            rows.push_back({L"  " + name + L" (" + std::to_wstring(hits.size()) + L" 個符合)", 0});
+            for (const auto& h : hits) {
+                const std::size_t c0 = utf8::byte_to_char(text, h.start);
+                const std::size_t c1 = utf8::byte_to_char(text, h.end);
+                const std::size_t line = t.buffer.char_to_line(c0);
+                search::FileHit fh;
+                fh.path = t.path;
+                fh.line = line + 1;
+                fh.col = c0 - t.buffer.line_to_char(line) + 1;
+                fif_hits_.push_back(fh);
+                fif_hit_tab_.push_back(static_cast<int>(ti));
+                fif_hit_len_.push_back(c1 - c0);
+                rows.push_back({L"\t第 " + std::to_wstring(line + 1) + L" 行: " +
+                                    to_wide(t.buffer.line_text(line)),
+                                static_cast<LPARAM>(fif_hits_.size())});
+            }
+        }
+        ::SendMessageW(bottom_hwnd_, LB_RESETCONTENT, 0, 0);
+        const std::wstring header = L"搜尋 \"" + to_wide(pattern) + L"\" (" + std::to_wstring(total) +
+                                    L" 個符合，共 " + std::to_wstring(files) + L" 個文件)";
+        ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(header.c_str()));
+        for (const auto& r : rows) {
+            const LRESULT at = ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0,
+                                              reinterpret_cast<LPARAM>(r.text.c_str()));
+            ::SendMessageW(bottom_hwnd_, LB_SETITEMDATA, static_cast<WPARAM>(at), r.data);
+        }
+        if (!show_bottom_panel_) {
+            show_bottom_panel_ = true;
+            layout_children();
+        }
+        return total;
+    }
+
+    /// Dispatches the pass 2b-1 commands; false when `id` is not one of them.
+    bool handle_text_command(UINT id) {
+        if (tabs_.empty()) {
+            return false;
+        }
+        auto& tab = active_tab();
+        using textops::LineSort;
+        const std::string needle = to_utf8(find_buf_);
+        const auto opts = current_search_options();
+        try {
+            switch (id) {
+            case kCmdEditUpper: convert_case(textops::to_upper); return true;
+            case kCmdEditLower: convert_case(textops::to_lower); return true;
+            case kCmdEditProperCase: convert_case(textops::proper_case); return true;
+            case kCmdCaseProperBlend: convert_case(textops::proper_case_blend); return true;
+            case kCmdEditSentenceCase: convert_case(textops::sentence_case); return true;
+            case kCmdCaseSentenceBlend: convert_case(textops::sentence_case_blend); return true;
+            case kCmdEditInvertCase: convert_case(textops::invert_case); return true;
+            case kCmdEditRandomCase: {
+                const auto seed = static_cast<std::uint32_t>(::GetTickCount());
+                convert_case([seed](std::string_view s) { return textops::random_case(s, seed); });
+                return true;
+            }
+            case kCmdEditSplitLines:
+                if (!tab.hex_mode) {
+                    apply_line_result(tab, lineops::split_lines(tab.buffer, primary_line_range(tab),
+                                                                split_width(), settings_.tab_width));
+                }
+                return true;
+            case kCmdEditJoinLines:
+                if (!tab.hex_mode) {
+                    apply_line_result(tab, lineops::join_lines(tab.buffer, primary_line_range(tab)));
+                }
+                return true;
+            case kCmdEditBlankAbove:
+            case kCmdEditBlankBelow:
+                if (!tab.hex_mode) {
+                    const std::size_t line = tab.buffer.char_to_line(
+                        tab.buffer.selections()[tab.buffer.primary_selection()].head);
+                    apply_line_result(tab, id == kCmdEditBlankAbove
+                                               ? lineops::insert_blank_line_above(tab.buffer, line)
+                                               : lineops::insert_blank_line_below(tab.buffer, line));
+                }
+                return true;
+            case kCmdEditDupLine: {
+                if (tab.hex_mode) {
+                    return true;
+                }
+                const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
+                apply_line_result(tab, lineops::duplicate_lines(tab.buffer, primary_line_range(tab), s));
+                return true;
+            }
+            case kCmdXfSortAsc: sort_lines_cmd(LineSort::LexicographicAscending); return true;
+            case kCmdXfSortDesc: sort_lines_cmd(LineSort::LexicographicDescending); return true;
+            case kCmdEditSortCiAsc: sort_lines_cmd(LineSort::CaseInsensitiveAscending); return true;
+            case kCmdLineSortCiDesc: sort_lines_cmd(LineSort::CaseInsensitiveDescending); return true;
+            case kCmdEditSortLenAsc: sort_lines_cmd(LineSort::LengthAscending); return true;
+            case kCmdLineSortLenDesc: sort_lines_cmd(LineSort::LengthDescending); return true;
+            case kCmdLineSortIntAsc: sort_lines_cmd(LineSort::IntegerAscending); return true;
+            case kCmdLineSortIntDesc: sort_lines_cmd(LineSort::IntegerDescending); return true;
+            case kCmdLineSortDotAsc: sort_lines_cmd(LineSort::DecimalDotAscending); return true;
+            case kCmdLineSortDotDesc: sort_lines_cmd(LineSort::DecimalDotDescending); return true;
+            case kCmdLineSortCommaAsc: sort_lines_cmd(LineSort::DecimalCommaAscending); return true;
+            case kCmdLineSortCommaDesc: sort_lines_cmd(LineSort::DecimalCommaDescending); return true;
+            case kCmdLineSortRandom: sort_lines_cmd(LineSort::Random); return true;
+            case kCmdXfReverse:
+                transform_lines_or_document([](std::string_view s) {
+                    return textops::reorder_lines(s, textops::LineOrder::Reverse);
+                });
+                return true;
+            case kCmdXfSortNatural:
+                transform_lines_or_document([](std::string_view s) {
+                    return textops::reorder_lines(s, textops::LineOrder::Natural);
+                });
+                return true;
+            case kCmdXfUnique: transform_lines_or_document(textops::unique_lines); return true;
+            case kCmdLineRemoveConsecDup:
+                transform_lines_or_document(textops::remove_consecutive_duplicate_lines);
+                return true;
+            case kCmdXfDelEmpty:
+                transform_lines_or_document(
+                    [](std::string_view s) { return textops::delete_empty_lines(s, true); });
+                return true;
+            case kCmdEditToggleComment: line_comment_cmd(0); return true;
+            case kCmdCommentSet: line_comment_cmd(1); return true;
+            case kCmdCommentRemove: line_comment_cmd(2); return true;
+            case kCmdEditBlockComment: block_comment_cmd(true); return true;
+            case kCmdEditBlockUncomment: block_comment_cmd(false); return true;
+            case kCmdWsEolToSpace: transform_document(textops::eol_to_space); return true;
+            case kCmdWsTrimEolToSpace:
+                transform_document(textops::trim_both_and_eol_to_space);
+                return true;
+            case kCmdWsLeadingSpaceToTab:
+                transform_document([this](std::string_view s) {
+                    return textops::leading_spaces_to_tabs(s, settings_.tab_width);
+                });
+                return true;
+            case kCmdSearchToggleExtended:
+                search_extended_ = !search_extended_;
+                return true;
+            case kCmdSearchToggleDotNl:
+                search_dot_nl_ = !search_dot_nl_;
+                return true;
+            case kCmdSearchMarkLinesOpt:
+                mark_bookmarks_lines_ = !mark_bookmarks_lines_;
+                return true;
+            case kCmdSearchCount: {
+                const std::size_t n = count_in_document(needle, opts);
+                const std::wstring msg = L"計數：" + std::to_wstring(n) + L" 個符合項目。";
+                ::MessageBoxW(hwnd_, msg.c_str(), L"計數", MB_ICONINFORMATION | MB_OK);
+                return true;
+            }
+            case kCmdSearchMarkAll: {
+                const std::size_t n = mark_all_matches(needle, opts, mark_bookmarks_lines_);
+                status_message(L"已標記 " + std::to_wstring(n) + L" 個符合項目");
+                return true;
+            }
+            case kCmdSearchReplaceInSel: {
+                const std::size_t n = replace_in_selection(needle, to_utf8(replace_buf_), opts);
+                const std::wstring msg = L"在選取範圍內取代了 " + std::to_wstring(n) + L" 處。";
+                ::MessageBoxW(hwnd_, msg.c_str(), L"取代", MB_ICONINFORMATION | MB_OK);
+                return true;
+            }
+            case kCmdSearchFindAllCurrent:
+            case kCmdSearchFindAllOpen:
+                find_all_in_documents(needle, opts, id == kCmdSearchFindAllOpen);
+                return true;
+            default:
+                return false;
+            }
+        } catch (const std::exception& e) {
+            ::MessageBoxW(hwnd_, to_wide(e.what()).c_str(), L"搜尋錯誤", MB_ICONWARNING | MB_OK);
+            return true;
+        }
+    }
+
     /// Frame-level commands; returns false when the id belongs to the legacy handler.
     bool handle_frame_command(UINT id) {
         auto& tab = active_tab();
@@ -6023,6 +6545,9 @@ class MainWindow {
         }
         if (id >= kCmdThemeBase && id < kCmdThemeBase + static_cast<UINT>(editor_theme_count())) {
             apply_theme(static_cast<int>(id - kCmdThemeBase));
+            return true;
+        }
+        if (handle_text_command(id)) {
             return true;
         }
         if (id >= kCmdHashMd5Gen && id <= kCmdHashSha512Copy) {
@@ -7152,7 +7677,14 @@ class MainWindow {
             .match_case = (find_fr_.Flags & FR_MATCHCASE) != 0,
             .whole_word = (find_fr_.Flags & FR_WHOLEWORD) != 0,
             .use_regex = use_regex_search_,
+            .extended = search_extended_ && !use_regex_search_,
+            .dot_matches_newline = search_dot_nl_,
         };
+    }
+
+    /// Replacement text as typed, with Extended-mode escapes resolved.
+    std::string effective_replacement(const std::string& rep, const search::SearchOptions& o) const {
+        return o.extended ? search::unescape_extended(rep) : rep;
     }
 
     void run_find_next(bool forward) {
@@ -7192,17 +7724,19 @@ class MainWindow {
             return;
         }
         try {
-            const auto q = search::compile(needle, current_search_options());
+            const auto opts = current_search_options();
+            const auto q = search::compile(needle, opts);
+            const std::string rep_x = effective_replacement(rep, opts);
             if (replace_all_flag) {
-                const std::size_t count = search::count_matches(q, tab.buffer.text());
+                const auto res = search::replace_all_counted(q, tab.buffer.text(), rep_x,
+                                                             use_regex_search_);
+                const std::size_t count = res.replacements;
                 if (count == 0) {
                     ::MessageBoxW(hwnd_, L"找不到符合的文字。", L"全部取代",
                                   MB_ICONINFORMATION | MB_OK);
                     return;
                 }
-                const std::string updated =
-                    search::replace_all(q, tab.buffer.text(), rep, use_regex_search_);
-                tab.buffer.set_text(updated);
+                replace_whole_text(tab, res.text);
                 sync_tabs_ui();
                 const std::wstring msg = L"已完成取代，共 " + std::to_wstring(count) + L" 處。";
                 ::MessageBoxW(hwnd_, msg.c_str(), L"全部取代", MB_ICONINFORMATION | MB_OK);
@@ -7217,7 +7751,7 @@ class MainWindow {
                     std::string_view{tab.buffer.text()}.substr(b0, b1 - b0);
                 if (search::count_matches(q, selected) == 1) {
                     const std::string repl =
-                        search::replace_all(q, selected, rep, use_regex_search_);
+                        search::replace_all(q, selected, rep_x, use_regex_search_);
                     tab.buffer.insert_at_selections(repl);
                     sync_tabs_ui();
                 }
@@ -10627,6 +11161,12 @@ class MainWindow {
     bool tab_overflow_{false};
     int tab_hover_button_{-1};
     std::size_t doc_map_last_top_{0};
+    // pass 2b-1
+    bool search_extended_{false};
+    bool search_dot_nl_{false};
+    bool mark_bookmarks_lines_{false};
+    std::vector<int> fif_hit_tab_{};          // per result hit: open-tab index, -1 = file on disk
+    std::vector<std::size_t> fif_hit_len_{};  // per result hit: match length in characters
 };
 
 } // namespace
