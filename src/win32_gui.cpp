@@ -13,27 +13,8 @@
 #include "notedit/lineops.hpp"
 #include "notedit/win32_dialogs.hpp"
 
-// ---------------------------------------------------------------------------------------
-// Dialog-module switches. The coordinator flips these to 1 once the implementations are
-// merged; with 0 the previous built-in behaviour is compiled instead.
-//   NOTEDIT_HAVE_DIALOGS_SIMPLE : show_goto, show_input_box, show_column_editor,
-//                                 show_run_dialog/expand_run_variables, show_run_macro_dialog,
-//                                 show_about, show_summary, show_shortcut_mapper
-//   NOTEDIT_HAVE_DIALOGS_PREFS  : show_preferences, show_windows_dialog
-//   NOTEDIT_HAVE_AUTOCOMPLETE   : notedit/autocomplete.hpp (word completion popup)
-// ---------------------------------------------------------------------------------------
-#ifndef NOTEDIT_HAVE_DIALOGS_SIMPLE
-#define NOTEDIT_HAVE_DIALOGS_SIMPLE 1
-#endif
-#ifndef NOTEDIT_HAVE_DIALOGS_PREFS
-#define NOTEDIT_HAVE_DIALOGS_PREFS 1
-#endif
-#ifndef NOTEDIT_HAVE_AUTOCOMPLETE
-#define NOTEDIT_HAVE_AUTOCOMPLETE 1
-#endif
-#if NOTEDIT_HAVE_AUTOCOMPLETE
+
 #include "notedit/autocomplete.hpp"
-#endif
 #include "notedit/highlight.hpp"
 #include "notedit/preview.hpp"
 #include "notedit/recovery.hpp"
@@ -894,126 +875,10 @@ void show_hash_dialog(HWND parent, hash::Algorithm algo, const std::wstring& ini
         ::PostQuitMessage(static_cast<int>(msg.wParam));
     }
 }
-std::optional<std::wstring> prompt_text_input(HWND parent, const std::wstring& title,
-                                              const std::wstring& label,
-                                              const std::wstring& initial) {
-    struct DialogState {
-        std::optional<std::wstring> result{};
-        HWND edit{nullptr};
-    };
-    DialogState state;
-
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
-        auto* st = reinterpret_cast<DialogState*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        if (msg == WM_NCCREATE) {
-            const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
-            st = static_cast<DialogState*>(cs->lpCreateParams);
-            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
-        }
-        if (st != nullptr) {
-            if (msg == WM_COMMAND) {
-                const WORD id = LOWORD(wp);
-                if (id == IDOK) {
-                    const int len = ::GetWindowTextLengthW(st->edit);
-                    std::wstring buf(static_cast<std::size_t>(len) + 1, L'\0');
-                    ::GetWindowTextW(st->edit, buf.data(), len + 1);
-                    buf.resize(static_cast<std::size_t>(len));
-                    st->result = buf;
-                    ::DestroyWindow(hwnd);
-                    return 0;
-                }
-                if (id == IDCANCEL) {
-                    ::DestroyWindow(hwnd);
-                    return 0;
-                }
-            } else if (msg == WM_CLOSE) {
-                ::DestroyWindow(hwnd);
-                return 0;
-            }
-        }
-        return ::DefWindowProcW(hwnd, msg, wp, lp);
-    };
-    wc.hInstance = ::GetModuleHandleW(nullptr);
-    wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
-    wc.lpszClassName = L"NotEditTextInputDlg";
-    ::RegisterClassExW(&wc);
-
-    RECT prc{};
-    ::GetWindowRect(parent, &prc);
-    constexpr int kW = 520;
-    constexpr int kH = 140;
-    const int x = prc.left + (prc.right - prc.left - kW) / 2;
-    const int y = prc.top + (prc.bottom - prc.top - kH) / 2;
-    HWND dlg = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"NotEditTextInputDlg", title.c_str(),
-                                 WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, kW, kH,
-                                 parent, nullptr, wc.hInstance, &state);
-    if (dlg == nullptr) {
-        return std::nullopt;
-    }
-    HFONT font = static_cast<HFONT>(::GetStockObject(DEFAULT_GUI_FONT));
-    HWND lbl = ::CreateWindowExW(0, L"STATIC", label.c_str(), WS_CHILD | WS_VISIBLE, 14, 12, 480,
-                                 20, dlg, nullptr, wc.hInstance, nullptr);
-    state.edit = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", initial.c_str(),
-                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 14, 36, 478,
-                                   24, dlg, nullptr, wc.hInstance, nullptr);
-    HWND ok_btn = ::CreateWindowExW(
-        0, L"BUTTON", L"確定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 334, 72, 74,
-        26, dlg, reinterpret_cast<HMENU>(IDOK), wc.hInstance, nullptr);
-    HWND cancel_btn = ::CreateWindowExW(
-        0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 418, 72, 74, 26,
-        dlg, reinterpret_cast<HMENU>(IDCANCEL), wc.hInstance, nullptr);
-    for (HWND h : {lbl, state.edit, ok_btn, cancel_btn}) {
-        ::SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-    }
-    ::SendMessageW(state.edit, EM_SETSEL, 0, -1);
-    ::EnableWindow(parent, FALSE);
-    ::SetFocus(state.edit);
-
-    MSG msg{};
-    while (::IsWindow(dlg) != 0 && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
-            ::SendMessageW(dlg, WM_COMMAND, IDOK, 0);
-            continue;
-        }
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-            ::SendMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
-            continue;
-        }
-        ::TranslateMessage(&msg);
-        ::DispatchMessageW(&msg);
-    }
-    ::EnableWindow(parent, TRUE);
-    ::SetForegroundWindow(parent);
-    return state.result;
-}
-
 /// Asks 儲存/不儲存/取消 like Notepad++. Returns IDYES, IDNO or IDCANCEL.
 int ask_save_changes(HWND owner, const std::wstring& doc_name) {
     const std::wstring msg = L"儲存檔案 \"" + doc_name + L"\" ?";
     return ::MessageBoxW(owner, msg.c_str(), L"儲存", MB_YESNOCANCEL | MB_ICONQUESTION);
-}
-
-std::wstring expand_run_vars(std::wstring cmd, const std::filesystem::path& file,
-                             const std::wstring& current_word) {
-    const std::pair<std::wstring, std::wstring> vars[] = {
-        {L"$(FULL_CURRENT_PATH)", file.wstring()},
-        {L"$(CURRENT_DIRECTORY)", file.parent_path().wstring()},
-        {L"$(FILE_NAME)", file.filename().wstring()},
-        {L"$(NAME_PART)", file.stem().wstring()},
-        {L"$(EXT_PART)", file.extension().wstring()},
-        {L"$(CURRENT_WORD)", current_word},
-    };
-    for (const auto& [key, val] : vars) {
-        std::size_t pos = 0;
-        while ((pos = cmd.find(key, pos)) != std::wstring::npos) {
-            cmd.replace(pos, key.size(), val);
-            pos += val.size();
-        }
-    }
-    return cmd;
 }
 
 std::optional<std::filesystem::path> browse_folder_dialog(HWND owner) {
@@ -1032,112 +897,6 @@ std::optional<std::filesystem::path> browse_folder_dialog(HWND owner) {
         return std::nullopt;
     }
     return std::filesystem::path(path_buf);
-}
-
-[[maybe_unused]] std::optional<std::size_t> prompt_line_number(HWND parent, std::size_t max_line) {
-    struct DialogState {
-        std::size_t max_line{1};
-        std::optional<std::size_t> result{};
-        HWND edit{nullptr};
-    };
-
-    DialogState state;
-    state.max_line = max_line;
-
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
-        auto* st = reinterpret_cast<DialogState*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        if (msg == WM_NCCREATE) {
-            const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
-            st = static_cast<DialogState*>(cs->lpCreateParams);
-            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
-        }
-        if (st != nullptr) {
-            if (msg == WM_COMMAND) {
-                const WORD id = LOWORD(wp);
-                if (id == IDOK) {
-                    wchar_t buf[64]{};
-                    ::GetWindowTextW(st->edit, buf, static_cast<int>(std::size(buf)));
-                    try {
-                        const auto val = std::stoull(to_utf8(buf));
-                        if (val >= 1) {
-                            st->result = std::min<std::size_t>(val, st->max_line);
-                        }
-                    } catch (...) {
-                    }
-                    ::DestroyWindow(hwnd);
-                    return 0;
-                }
-                if (id == IDCANCEL) {
-                    ::DestroyWindow(hwnd);
-                    return 0;
-                }
-            } else if (msg == WM_CLOSE) {
-                ::DestroyWindow(hwnd);
-                return 0;
-            }
-        }
-        return ::DefWindowProcW(hwnd, msg, wp, lp);
-    };
-    wc.hInstance = ::GetModuleHandleW(nullptr);
-    wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
-    wc.lpszClassName = L"NotEditGotoDlg";
-    ::RegisterClassExW(&wc);
-
-    RECT prc{};
-    ::GetWindowRect(parent, &prc);
-    constexpr int kW = 300;
-    constexpr int kH = 135;
-    const int x = prc.left + (prc.right - prc.left - kW) / 2;
-    const int y = prc.top + (prc.bottom - prc.top - kH) / 2;
-
-    HWND dlg = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"NotEditGotoDlg", L"跳至行 (Ctrl+G)",
-                                 WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, kW, kH,
-                                 parent, nullptr, wc.hInstance, &state);
-    if (dlg == nullptr) {
-        return std::nullopt;
-    }
-
-    HFONT font = static_cast<HFONT>(::GetStockObject(DEFAULT_GUI_FONT));
-    const std::wstring label_txt = L"輸入行號 (1 - " + std::to_wstring(max_line) + L")：";
-    HWND lbl = ::CreateWindowExW(0, L"STATIC", label_txt.c_str(), WS_CHILD | WS_VISIBLE, 14, 12,
-                                 260, 20, dlg, nullptr, wc.hInstance, nullptr);
-    state.edit = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", L"",
-                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_NUMBER, 14, 36, 258, 24,
-                                   dlg, nullptr, wc.hInstance, nullptr);
-    HWND ok_btn = ::CreateWindowExW(
-        0, L"BUTTON", L"確定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 114, 70, 74,
-        26, dlg, reinterpret_cast<HMENU>(IDOK), wc.hInstance, nullptr);
-    HWND cancel_btn = ::CreateWindowExW(
-        0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 198, 70, 74, 26,
-        dlg, reinterpret_cast<HMENU>(IDCANCEL), wc.hInstance, nullptr);
-    ::SendMessageW(lbl, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-    ::SendMessageW(state.edit, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-    ::SendMessageW(ok_btn, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-    ::SendMessageW(cancel_btn, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-
-    ::EnableWindow(parent, FALSE);
-    ::SetFocus(state.edit);
-
-    MSG msg{};
-    while (::IsWindow(dlg) != 0 && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
-            ::SendMessageW(dlg, WM_COMMAND, IDOK, 0);
-            continue;
-        }
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-            ::SendMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
-            continue;
-        }
-        ::TranslateMessage(&msg);
-        ::DispatchMessageW(&msg);
-    }
-
-    ::EnableWindow(parent, TRUE);
-    ::SetForegroundWindow(parent);
-    return state.result;
 }
 
 constexpr std::size_t kFifMaxFileBytes = 64ULL * 1024ULL * 1024ULL;
@@ -1497,11 +1256,9 @@ class MainWindow {
             if (find_dialog_created_ && find_dialog_.pre_translate(&msg)) {
                 continue;
             }
-#if NOTEDIT_HAVE_AUTOCOMPLETE
             if (ac_handle_key(msg)) {
                 continue;
             }
-#endif
             // Incremental search bar keys: Enter = next (Shift+Enter = previous), Esc closes.
             if (inc_edit_ != nullptr && msg.hwnd == inc_edit_ && msg.message == WM_KEYDOWN) {
                 if (msg.wParam == VK_RETURN) {
@@ -1524,9 +1281,7 @@ class MainWindow {
             macro_observe(msg);
             ::TranslateMessage(&msg);
             ::DispatchMessageW(&msg);
-#if NOTEDIT_HAVE_AUTOCOMPLETE
             ac_after_message(msg);
-#endif
             if (msg.message == WM_KEYUP || msg.message == WM_LBUTTONUP ||
                 msg.message == WM_MOUSEWHEEL) {
                 refresh_frame_light();
@@ -2245,31 +2000,10 @@ class MainWindow {
         }
     }
 
-    /// Commands that exist in the menu but are implemented by another module in pass 2.
-    static bool is_pass2_stub(UINT id) noexcept {
-        switch (id) {
-#if !NOTEDIT_HAVE_AUTOCOMPLETE
-        case kCmdEditAutoComplete:
-#endif
-#if !NOTEDIT_HAVE_DIALOGS_SIMPLE
-        case kCmdEditColumnEditor:
-        case kCmdSetShortcuts:
-#endif
-#if !NOTEDIT_HAVE_DIALOGS_PREFS
-        case kCmdWinWindows:
-        case kCmdSetPrefs:
-#endif
-            return true;
-        default:
-            return false;
-        }
-    }
+
 
     /// Central enable logic shared by menus, context menus and the toolbar.
     bool is_cmd_enabled(UINT id) const {
-        if (is_pass2_stub(id)) {
-            return false;
-        }
         if (tabs_.empty()) {
             return true;
         }
@@ -2613,9 +2347,7 @@ class MainWindow {
             {FCONTROL | FSHIFT | FVIRTKEY, 'U', kCmdEditUpper},
             {FCONTROL | FVIRTKEY, 'U', kCmdEditLower},
             {FCONTROL | FVIRTKEY, 'I', kCmdEditSplitLines},
-#if NOTEDIT_HAVE_AUTOCOMPLETE
         {FCONTROL | FVIRTKEY, VK_RETURN, kCmdEditAutoComplete},
-#endif
         {FCONTROL | FVIRTKEY, 'K', kCmdCommentSet},
         {FCONTROL | FSHIFT | FVIRTKEY, 'K', kCmdCommentRemove},
         {FCONTROL | FALT | FVIRTKEY, VK_RETURN, kCmdEditBlankAbove},
@@ -5319,7 +5051,6 @@ class MainWindow {
             last_run_cmd_.empty() && !settings_.run_history.empty()
                 ? to_wide(settings_.run_history.front())
                 : last_run_cmd_;
-#if NOTEDIT_HAVE_DIALOGS_SIMPLE
         std::wstring command = init;
         std::vector<std::wstring> whist = to_wide_list(settings_.run_history);
         if (!dialogs::show_run_dialog(hwnd_, command, whist, chrome().is_dark) || command.empty()) {
@@ -5346,25 +5077,6 @@ class MainWindow {
             vars.notedit_directory = std::filesystem::path(exe).parent_path().wstring();
         }
         std::wstring expanded = dialogs::expand_run_variables(command, vars);
-#else
-        const auto cmd = prompt_text_input(
-            hwnd_, L"執行...",
-            L"要執行的程式 (可用 $(FULL_CURRENT_PATH) $(CURRENT_DIRECTORY) $(FILE_NAME) "
-            L"$(NAME_PART) $(EXT_PART) $(CURRENT_WORD))：",
-            init);
-        if (!cmd.has_value() || cmd->empty()) {
-            return;
-        }
-        last_run_cmd_ = *cmd;
-        auto& hist = settings_.run_history;
-        const std::string u = to_utf8(*cmd);
-        hist.erase(std::remove(hist.begin(), hist.end(), u), hist.end());
-        hist.insert(hist.begin(), u);
-        if (hist.size() > 20) {
-            hist.resize(20);
-        }
-        std::wstring expanded = expand_run_vars(*cmd, active_tab().path, to_wide(token_at_caret(false)));
-#endif
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
@@ -5399,7 +5111,7 @@ class MainWindow {
                id == kCmdSearchGotoBracket || id == kCmdSearchSelectBrackets ||
                (id >= kCmdBookmarkToggle && id <= kCmdBookmarkDelete) ||
                (id >= kCmdBookmarkPrev && id <= kCmdBookmarkDelUnmarked) ||
-               (id >= kCmdEditInsertDateShort && id <= kCmdEditSortLenAsc && !is_pass2_stub(id) &&
+               (id >= kCmdEditInsertDateShort && id <= kCmdEditSortLenAsc &&
                 id != kCmdEditToggleReadOnly && id != kCmdEditClearReadOnlyAttr &&
                 id != kCmdEditOpenFileAtCaret && id != kCmdEditSearchWeb);
     }
@@ -5581,19 +5293,11 @@ class MainWindow {
 
     void show_summary_dialog() {
         const auto rows = summary_rows();
-#if NOTEDIT_HAVE_DIALOGS_SIMPLE
         std::vector<dialogs::SummaryRow> out;
         for (const auto& [k, v] : rows) {
             out.push_back(dialogs::SummaryRow{k, v});
         }
         dialogs::show_summary(hwnd_, out, chrome().is_dark);
-#else
-        std::wstring msg;
-        for (const auto& [k, v] : rows) {
-            msg += k + L"：" + v + L"\n";
-        }
-        ::MessageBoxW(hwnd_, msg.c_str(), L"摘要", MB_ICONINFORMATION | MB_OK);
-#endif
     }
 
     /// Display column (CJK = 2 cells, tabs to tab stops) of character `pos`.
@@ -5613,7 +5317,6 @@ class MainWindow {
         return col;
     }
 
-#if NOTEDIT_HAVE_DIALOGS_SIMPLE
     void show_goto_dialog() {
         auto& tab = active_tab();
         const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
@@ -5751,9 +5454,7 @@ class MainWindow {
         rows.push_back({L"巨集", L"開始/停止錄製", L"Ctrl+Shift+R"});
         dialogs::show_shortcut_mapper(hwnd_, rows, chrome().is_dark);
     }
-#endif  // NOTEDIT_HAVE_DIALOGS_SIMPLE
 
-#if NOTEDIT_HAVE_DIALOGS_PREFS
     void show_windows_list_dialog() {
         dialogs::WindowsDialogHost host;
         // Cookie = tab index + 1; the dialog re-queries the list after every action.
@@ -5964,9 +5665,7 @@ class MainWindow {
             save_settings_now();
         }
     }
-#endif  // NOTEDIT_HAVE_DIALOGS_PREFS
 
-#if NOTEDIT_HAVE_AUTOCOMPLETE
     // ================================================================ word completion
     /// Word range [start, caret) being completed; empty when the caret is not after a word.
     std::pair<std::size_t, std::size_t> ac_prefix_range() {
@@ -6123,24 +5822,18 @@ class MainWindow {
             show_autocomplete(false);
         }
     }
-#endif  // NOTEDIT_HAVE_AUTOCOMPLETE
 
     /// Text prompt: the dialogs module's input box when available.
     std::optional<std::wstring> ask_text(const std::wstring& title, const std::wstring& prompt,
                                          const std::wstring& initial) {
-#if NOTEDIT_HAVE_DIALOGS_SIMPLE
         dialogs::InputBoxOptions o;
         o.title = title;
         o.prompt = prompt;
         o.initial = initial;
         return dialogs::show_input_box(hwnd_, o, chrome().is_dark);
-#else
-        return prompt_text_input(hwnd_, title, prompt, initial);
-#endif
     }
 
     void run_macro_multiple() {
-#if NOTEDIT_HAVE_DIALOGS_SIMPLE
         std::vector<std::wstring> names{L"目前錄製的巨集"};
         for (const auto& entry : settings_.macros) {
             names.push_back(to_wide(entry.substr(0, entry.find('\t'))));
@@ -6181,27 +5874,6 @@ class MainWindow {
             for (int i = 0; i < std::clamp(choice->times, 0, 100000); ++i) {
                 play_macro(steps);
             }
-        }
-#else
-        run_macro_multiple_legacy();
-#endif
-    }
-
-    void run_macro_multiple_legacy() {
-        const auto count = prompt_text_input(hwnd_, L"多次執行巨集", L"執行次數：", L"1");
-        if (!count.has_value()) {
-            return;
-        }
-        int n = 0;
-        try {
-            n = std::stoi(to_utf8(*count));
-        } catch (...) {
-            return;
-        }
-        n = std::clamp(n, 0, 100000);
-        const auto steps = macro_current_;
-        for (int i = 0; i < n; ++i) {
-            play_macro(steps);
         }
     }
 
@@ -7845,27 +7517,21 @@ class MainWindow {
             case kCmdViewSummary:
                 show_summary_dialog();
                 return true;
-#if NOTEDIT_HAVE_DIALOGS_SIMPLE
             case kCmdEditColumnEditor:
                 show_column_editor_dialog();
                 return true;
             case kCmdSetShortcuts:
                 show_shortcut_mapper_dialog();
                 return true;
-#endif
-#if NOTEDIT_HAVE_DIALOGS_PREFS
             case kCmdWinWindows:
                 show_windows_list_dialog();
                 return true;
             case kCmdSetPrefs:
                 show_preferences_dialog();
                 return true;
-#endif
-#if NOTEDIT_HAVE_AUTOCOMPLETE
             case kCmdEditAutoComplete:
                 show_autocomplete(true);
                 return true;
-#endif
             default:
                 return false;
             }
@@ -7955,11 +7621,7 @@ class MainWindow {
             ::SendMessageW(status_hwnd_, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(s.c_str()));
             return true;
         }
-        if (is_pass2_stub(id)) {
-            // PASS2: implemented by the editor agent / dialogs module / core text APIs / hash
-            // module (see is_pass2_stub for the list). Intentionally a no-op in pass 1.
-            return true;
-        }
+
         auto& vo = view_opts_;
         switch (id) {
         case kCmdFileNew:
@@ -8480,14 +8142,7 @@ class MainWindow {
                           L"命令列參數", MB_ICONINFORMATION | MB_OK);
             return true;
         case kCmdHelpAbout:
-#if NOTEDIT_HAVE_DIALOGS_SIMPLE
             show_about_dialog();
-            return true;
-#endif
-            ::MessageBoxW(hwnd_,
-                          L"NotEdit C++20\n以現代 C++20 與原生 Win32 API 撰寫的文字／十六進位編輯器。\n\n"
-                          L"介面與快捷鍵參考 Notepad++ 的配置；以 MIT 授權釋出。",
-                          L"關於 NotEdit", MB_ICONINFORMATION | MB_OK);
             return true;
         default:
             return false;
@@ -8722,18 +8377,7 @@ class MainWindow {
             if (tab.hex_mode) {
                 break;
             }
-#if NOTEDIT_HAVE_DIALOGS_SIMPLE
             show_goto_dialog();
-            break;
-#endif
-            if (const auto target = prompt_line_number(hwnd_, tab.buffer.line_count());
-                target.has_value()) {
-                const std::size_t idx = *target - 1;
-                tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(idx))});
-                ensure_line_visible(tab, idx);
-                ensure_caret_visible();
-                sync_tabs_ui();
-            }
             break;
         }
         case kCmdSearchGotoBracket: {
@@ -12507,11 +12151,9 @@ class MainWindow {
     bool find_whole_word_{false};
     bool find_wrap_{true};
     dialogs::RunMacroChoice last_run_macro_choice_{};
-#if NOTEDIT_HAVE_AUTOCOMPLETE
     HWND ac_popup_{nullptr};
     bool ac_active_{false};
     std::vector<std::string> ac_items_{};
-#endif
     dialogs::ColumnEditorResult last_column_editor_{};
     wchar_t find_buf_[256]{};
     wchar_t replace_buf_[256]{};
