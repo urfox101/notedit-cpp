@@ -66,6 +66,12 @@ struct LineState {
     [[nodiscard]] bool is_default() const noexcept {
         return mode == 0 && sub == 0 && embed == 0 && depth == 0 && aux == 0;
     }
+    /// True when a multi-line construct (block comment, multi-line string, heredoc,
+    /// Markdown fence, YAML block scalar, CDATA/HTML comment) is open at this point.
+    [[nodiscard]] bool spans_lines() const noexcept {
+        return mode == 1 || mode == 2 || mode == 4 || mode == 5 || mode == 7 || mode == 8 ||
+               mode == 10;
+    }
     friend bool operator==(const LineState&, const LineState&) = default;
 };
 static_assert(std::is_trivially_copyable_v<LineState>);
