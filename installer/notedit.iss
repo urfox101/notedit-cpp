@@ -39,7 +39,7 @@ AppUpdatesURL={#AppURL}/releases
 AppCopyright=Copyright (c) {#AppPublisher}, MIT License
 
 ; Per-user install by default (no UAC prompt). The user may choose all-users on the dialog.
-DefaultDirName={autopf}\NotEdit
+DefaultDirName={autopf}\NotEdit-Cpp
 DefaultGroupName=NotEdit
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
