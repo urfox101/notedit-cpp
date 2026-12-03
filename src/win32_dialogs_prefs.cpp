@@ -5,6 +5,7 @@
 
 #include <windows.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 
 #include <algorithm>
 #include <array>
@@ -326,7 +327,29 @@ private:
 
     void retheme(bool d) {
         set_dark_flag(d);
-        apply_theme();
+        apply_theme();  // sets DWMWA_USE_IMMERSIVE_DARK_MODE
+        // DWM does not repaint the caption of a visible window by itself: force a
+        // frame change and a 1-px size nudge so the title bar picks up the new colour.
+        constexpr UINT kFlags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, kFlags | SWP_NOSIZE | SWP_FRAMECHANGED);
+        RECT rc{};
+        ::GetWindowRect(hwnd_, &rc);
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        ::SetWindowPos(hwnd_, nullptr, 0, 0, w + 1, h, kFlags);
+        ::SetWindowPos(hwnd_, nullptr, 0, 0, w, h, kFlags);
+        ::RedrawWindow(hwnd_, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        // Windows 11: setting the caption colour makes DWM redraw the caption at once
+        // (DWMWA_CAPTION_COLOR = 35, DWMWA_COLOR_DEFAULT = 0xFFFFFFFF; fails harmlessly on Windows 10).
+        const COLORREF caption = d ? RGB(32, 32, 32) : 0xFFFFFFFFu;
+        ::DwmSetWindowAttribute(hwnd_, 35, &caption, sizeof(caption));
+        ::SendMessageW(hwnd_, WM_NCACTIVATE, FALSE, 0);
+        ::SendMessageW(hwnd_, WM_NCACTIVATE, TRUE, 0);
+        // Last resort that always works: re-show the frame (brief flicker, focus kept).
+        HWND focus = ::GetFocus();
+        ::ShowWindow(hwnd_, SW_HIDE);
+        ::ShowWindow(hwnd_, SW_SHOW);
+        if (focus) ::SetFocus(focus);
     }
 
     template <typename T>
