@@ -12,6 +12,28 @@
 #include "notedit/hex.hpp"
 #include "notedit/lineops.hpp"
 #include "notedit/win32_dialogs.hpp"
+
+// ---------------------------------------------------------------------------------------
+// Dialog-module switches. The coordinator flips these to 1 once the implementations are
+// merged; with 0 the previous built-in behaviour is compiled instead.
+//   NOTEDIT_HAVE_DIALOGS_SIMPLE : show_goto, show_input_box, show_column_editor,
+//                                 show_run_dialog/expand_run_variables, show_run_macro_dialog,
+//                                 show_about, show_summary, show_shortcut_mapper
+//   NOTEDIT_HAVE_DIALOGS_PREFS  : show_preferences, show_windows_dialog
+//   NOTEDIT_HAVE_AUTOCOMPLETE   : notedit/autocomplete.hpp (word completion popup)
+// ---------------------------------------------------------------------------------------
+#ifndef NOTEDIT_HAVE_DIALOGS_SIMPLE
+#define NOTEDIT_HAVE_DIALOGS_SIMPLE 0
+#endif
+#ifndef NOTEDIT_HAVE_DIALOGS_PREFS
+#define NOTEDIT_HAVE_DIALOGS_PREFS 0
+#endif
+#ifndef NOTEDIT_HAVE_AUTOCOMPLETE
+#define NOTEDIT_HAVE_AUTOCOMPLETE 0
+#endif
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+#include "notedit/autocomplete.hpp"
+#endif
 #include "notedit/highlight.hpp"
 #include "notedit/preview.hpp"
 #include "notedit/recovery.hpp"
@@ -1012,7 +1034,7 @@ std::optional<std::filesystem::path> browse_folder_dialog(HWND owner) {
     return std::filesystem::path(path_buf);
 }
 
-std::optional<std::size_t> prompt_line_number(HWND parent, std::size_t max_line) {
+[[maybe_unused]] std::optional<std::size_t> prompt_line_number(HWND parent, std::size_t max_line) {
     struct DialogState {
         std::size_t max_line{1};
         std::optional<std::size_t> result{};
@@ -2216,12 +2238,17 @@ class MainWindow {
     /// Commands that exist in the menu but are implemented by another module in pass 2.
     static bool is_pass2_stub(UINT id) noexcept {
         switch (id) {
+#if !NOTEDIT_HAVE_AUTOCOMPLETE
         case kCmdEditAutoComplete:
+#endif
+#if !NOTEDIT_HAVE_DIALOGS_SIMPLE
         case kCmdEditColumnEditor:
-        case kCmdViewSummary:
+        case kCmdSetShortcuts:
+#endif
+#if !NOTEDIT_HAVE_DIALOGS_PREFS
         case kCmdWinWindows:
         case kCmdSetPrefs:
-        case kCmdSetShortcuts:
+#endif
             return true;
         default:
             return false;
@@ -4848,7 +4875,8 @@ class MainWindow {
         }
     }
 
-    void sort_tabs(int mode) {
+    /// mode 0 name, 1 path, 2 type (extension), 3 size; `ascending` false reverses.
+    void sort_tabs(int mode, bool ascending = true) {
         if (tabs_.size() < 2) {
             return;
         }
@@ -4864,10 +4892,17 @@ class MainWindow {
             if (mode == 1) {
                 return t.path.empty() ? t.tab_title() : t.path.wstring();
             }
+            if (mode == 3) {
+                wchar_t buf[32]{};
+                ::swprintf(buf, 32, L"%020llu",
+                           static_cast<unsigned long long>(t.buffer.text().size()));
+                return buf;
+            }
             return t.path.extension().wstring() + L"\x01" + t.tab_title();
         };
         std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-            return ::lstrcmpiW(key(a).c_str(), key(b).c_str()) < 0;
+            const int c = ::lstrcmpiW(key(a).c_str(), key(b).c_str());
+            return ascending ? c < 0 : c > 0;
         });
         std::vector<DocumentTab> sorted;
         sorted.reserve(tabs_.size());
@@ -5192,6 +5227,34 @@ class MainWindow {
             last_run_cmd_.empty() && !settings_.run_history.empty()
                 ? to_wide(settings_.run_history.front())
                 : last_run_cmd_;
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+        std::wstring command = init;
+        std::vector<std::wstring> whist = to_wide_list(settings_.run_history);
+        if (!dialogs::show_run_dialog(hwnd_, command, whist, chrome().is_dark) || command.empty()) {
+            return;
+        }
+        settings_.run_history = to_utf8_list(whist);
+        if (settings_.run_history.size() > 20) {
+            settings_.run_history.resize(20);
+        }
+        last_run_cmd_ = command;
+        const auto& at = active_tab();
+        dialogs::RunVariables vars;
+        vars.full_current_path = at.path.wstring();
+        vars.current_word = to_wide(token_at_caret(false));
+        {
+            const std::size_t head = at.buffer.selections()[at.buffer.primary_selection()].head;
+            const std::size_t line = at.buffer.char_to_line(head);
+            vars.current_line = line + 1;
+            vars.current_column = head - at.buffer.line_to_char(line) + 1;
+        }
+        {
+            wchar_t exe[MAX_PATH]{};
+            ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            vars.notedit_directory = std::filesystem::path(exe).parent_path().wstring();
+        }
+        std::wstring expanded = dialogs::expand_run_variables(command, vars);
+#else
         const auto cmd = prompt_text_input(
             hwnd_, L"執行...",
             L"要執行的程式 (可用 $(FULL_CURRENT_PATH) $(CURRENT_DIRECTORY) $(FILE_NAME) "
@@ -5209,6 +5272,7 @@ class MainWindow {
             hist.resize(20);
         }
         std::wstring expanded = expand_run_vars(*cmd, active_tab().path, to_wide(token_at_caret(false)));
+#endif
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
@@ -5340,8 +5404,8 @@ class MainWindow {
         if (macro_current_.empty()) {
             return;
         }
-        const auto name = prompt_text_input(hwnd_, L"儲存巨集", L"巨集名稱：",
-                                            L"巨集 " + std::to_wstring(settings_.macros.size() + 1));
+        const auto name = ask_text(L"儲存巨集", L"巨集名稱：",
+                                   L"巨集 " + std::to_wstring(settings_.macros.size() + 1));
         if (!name.has_value() || name->empty()) {
             return;
         }
@@ -5360,7 +5424,450 @@ class MainWindow {
         save_settings_now();
     }
 
+    // ================================================================ dialog hosts (2b-2b)
+    /// 摘要 rows (Notepad++ Summary: path, times, characters, words, lines, length, selection).
+    std::vector<std::pair<std::wstring, std::wstring>> summary_rows() {
+        std::vector<std::pair<std::wstring, std::wstring>> rows;
+        if (tabs_.empty()) {
+            return rows;
+        }
+        const auto& tab = active_tab();
+        rows.emplace_back(L"完整路徑", tab.path.empty() ? tab.tab_title() : tab.path.wstring());
+        if (!tab.path.empty()) {
+            WIN32_FILE_ATTRIBUTE_DATA fad{};
+            if (::GetFileAttributesExW(tab.path.c_str(), GetFileExInfoStandard, &fad) != 0) {
+                const auto fmt = [](const FILETIME& ft) {
+                    FILETIME lt{};
+                    SYSTEMTIME st{};
+                    ::FileTimeToLocalFileTime(&ft, &lt);
+                    ::FileTimeToSystemTime(&lt, &st);
+                    wchar_t b[64]{};
+                    ::swprintf(b, 64, L"%04u/%02u/%02u %02u:%02u:%02u", st.wYear, st.wMonth,
+                               st.wDay, st.wHour, st.wMinute, st.wSecond);
+                    return std::wstring(b);
+                };
+                rows.emplace_back(L"建立時間", fmt(fad.ftCreationTime));
+                rows.emplace_back(L"修改時間", fmt(fad.ftLastWriteTime));
+            }
+        }
+        if (tab.hex_mode) {
+            return rows;
+        }
+        const std::string& text = tab.buffer.text();
+        std::size_t chars = 0;
+        std::size_t non_ws = 0;
+        std::size_t words = 0;
+        bool in_word = false;
+        for (const char32_t cp : utf8::decode(text)) {
+            ++chars;
+            const bool ws = cp == U' ' || cp == U'\t' || cp == U'\n' || cp == U'\r' ||
+                            cp == 0x3000;
+            if (!ws) {
+                ++non_ws;
+            }
+            const bool w = is_word_codepoint(cp);
+            if (w && !in_word) {
+                ++words;
+            }
+            in_word = w;
+        }
+        rows.emplace_back(L"字元數 (不含空白)", with_thousands(non_ws));
+        rows.emplace_back(L"字元數 (含空白)", with_thousands(chars));
+        rows.emplace_back(L"字數", with_thousands(words));
+        rows.emplace_back(L"行數", with_thousands(tab.buffer.line_count()));
+        rows.emplace_back(L"文件長度", with_thousands(text.size()) + L" 位元組");
+        std::size_t sel_chars = 0;
+        std::size_t sel_bytes = 0;
+        for (const Sel& s : tab.buffer.selections()) {
+            sel_chars += s.end() - s.start();
+            sel_bytes += utf8::char_to_byte(text, s.end()) - utf8::char_to_byte(text, s.start());
+        }
+        rows.emplace_back(L"選取", with_thousands(sel_chars) + L" 個字元 (" +
+                                      with_thousands(sel_bytes) + L" 位元組)");
+        return rows;
+    }
+
+    void show_summary_dialog() {
+        const auto rows = summary_rows();
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+        std::vector<dialogs::SummaryRow> out;
+        for (const auto& [k, v] : rows) {
+            out.push_back(dialogs::SummaryRow{k, v});
+        }
+        dialogs::show_summary(hwnd_, out, chrome().is_dark);
+#else
+        std::wstring msg;
+        for (const auto& [k, v] : rows) {
+            msg += k + L"：" + v + L"\n";
+        }
+        ::MessageBoxW(hwnd_, msg.c_str(), L"摘要", MB_ICONINFORMATION | MB_OK);
+#endif
+    }
+
+    /// Display column (CJK = 2 cells, tabs to tab stops) of character `pos`.
+    std::size_t display_column_at(const DocumentTab& tab, std::size_t pos) const {
+        const std::size_t line = tab.buffer.char_to_line(pos);
+        const std::string_view lt = tab.buffer.line_text(line);
+        const std::size_t n = pos - tab.buffer.line_to_char(line);
+        std::size_t col = 0;
+        std::size_t k = 0;
+        const std::size_t tw = std::max<std::size_t>(1, settings_.tab_width);
+        for (const char32_t cp : utf8::decode(lt)) {
+            if (k++ >= n) {
+                break;
+            }
+            col = cp == U'\t' ? (col / tw + 1) * tw : col + (utf8::is_cjk(cp) ? 2U : 1U);
+        }
+        return col;
+    }
+
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+    void show_goto_dialog() {
+        auto& tab = active_tab();
+        const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
+        dialogs::GoToRequest req;
+        req.current_line = tab.buffer.char_to_line(s.head) + 1;
+        req.current_offset = utf8::char_to_byte(tab.buffer.text(), s.head);
+        req.max_line = tab.buffer.line_count();
+        req.max_offset = tab.buffer.text().size();
+        const auto r = dialogs::show_goto(hwnd_, req, chrome().is_dark);
+        if (!r.has_value()) {
+            return;
+        }
+        std::size_t pos = 0;
+        if (r->mode == dialogs::GoToMode::Line) {
+            const std::size_t line = static_cast<std::size_t>(
+                std::clamp<std::uint64_t>(r->value, 1, tab.buffer.line_count()) - 1);
+            pos = tab.buffer.line_to_char(line);
+        } else {
+            const std::size_t b = static_cast<std::size_t>(
+                std::min<std::uint64_t>(r->value, tab.buffer.text().size()));
+            pos = utf8::byte_to_char(tab.buffer.text(), b);
+        }
+        tab.buffer.set_selections({Sel::caret(pos)});
+        ensure_line_visible(tab, tab.buffer.char_to_line(pos));
+        ensure_caret_visible();
+        sync_tabs_ui();
+    }
+
+    void show_about_dialog() {
+        dialogs::AboutInfo info;
+        info.icon = static_cast<HICON>(::LoadImageW(hinst_, MAKEINTRESOURCEW(IDI_APP_ICON),
+                                                    IMAGE_ICON, 64, 64, LR_SHARED));
+        info.app_name = L"NotEdit C++20";
+        info.version = L"0.8.0";
+        info.build_info = L"建置：" + to_wide(std::string(__DATE__)) + L" " +
+                          to_wide(std::string(__TIME__)) +
+#if defined(__clang__)
+                          L"，Clang " + to_wide(std::string(__clang_version__));
+#elif defined(__GNUC__)
+                          L"，GCC " + to_wide(std::string(__VERSION__));
+#else
+                          L"";
+#endif
+        info.license_text =
+            L"以現代 C++20 與原生 Win32 API 撰寫的文字／十六進位編輯器。\r\n"
+            L"介面與快捷鍵參考 Notepad++ 的配置。\r\n以 MIT 授權釋出。";
+        info.url = L"https://github.com/";
+        dialogs::show_about(hwnd_, info, chrome().is_dark);
+    }
+
+    /// 直行編輯器 → lineops::column_fill_text / column_fill_numbers over the selection's
+    /// lines, at the display column of the selection start (rectangular or not).
+    void show_column_editor_dialog() {
+        if (tabs_.empty() || active_tab().hex_mode || active_tab().read_only) {
+            return;
+        }
+        const auto r = dialogs::show_column_editor(hwnd_, last_column_editor_, chrome().is_dark);
+        if (!r.has_value()) {
+            return;
+        }
+        last_column_editor_ = *r;
+        auto& tab = active_tab();
+        lineops::LineRange range{};
+        std::size_t col = 0;
+        const auto& sels = tab.buffer.selections();
+        if (sels.size() > 1) {  // rectangular / multi-caret: one caret per line
+            std::size_t first = SIZE_MAX;
+            std::size_t last = 0;
+            col = SIZE_MAX;
+            for (const Sel& s : sels) {
+                const std::size_t l = tab.buffer.char_to_line(s.start());
+                first = std::min(first, l);
+                last = std::max(last, l);
+                col = std::min(col, display_column_at(tab, s.start()));
+            }
+            range = {first, last};
+        } else {
+            range = primary_line_range(tab);
+            col = display_column_at(tab, sels[tab.buffer.primary_selection()].start());
+        }
+        if (!r->numeric) {
+            apply_line_result(tab, lineops::column_fill_text(tab.buffer, range, col,
+                                                             to_utf8(r->text), settings_.tab_width));
+            return;
+        }
+        lineops::NumberFill fill;
+        fill.start = r->initial;
+        fill.step = r->increment;
+        fill.repeat = static_cast<std::size_t>(std::max(1, r->repeat));
+        fill.pad = r->pad == dialogs::ColumnPad::Zeros    ? lineops::NumberPad::Zero
+                   : r->pad == dialogs::ColumnPad::Spaces ? lineops::NumberPad::Space
+                                                          : lineops::NumberPad::None;
+        switch (r->format) {
+        case dialogs::ColumnNumberFormat::Hex: fill.base = 16; break;
+        case dialogs::ColumnNumberFormat::Octal: fill.base = 8; break;
+        case dialogs::ColumnNumberFormat::Binary: fill.base = 2; break;
+        default: fill.base = 10; break;
+        }
+        fill.uppercase = r->hex_uppercase;
+        apply_line_result(tab, lineops::column_fill_numbers(tab.buffer, range, col, fill,
+                                                            settings_.tab_width));
+    }
+
+    /// Shortcut mapper rows: every menu item that shows a shortcut, by top-level menu.
+    void collect_shortcut_rows(HMENU m, const std::wstring& category,
+                               std::vector<dialogs::ShortcutRow>& out) const {
+        const int n = ::GetMenuItemCount(m);
+        for (int i = 0; i < n; ++i) {
+            wchar_t buf[256]{};
+            MENUITEMINFOW mii{};
+            mii.cbSize = sizeof(mii);
+            mii.fMask = MIIM_STRING | MIIM_SUBMENU | MIIM_FTYPE;
+            mii.dwTypeData = buf;
+            mii.cch = 255;
+            if (::GetMenuItemInfoW(m, static_cast<UINT>(i), TRUE, &mii) == 0 ||
+                (mii.fType & MFT_SEPARATOR) != 0) {
+                continue;
+            }
+            std::wstring text = buf;
+            text.erase(std::remove(text.begin(), text.end(), L'&'), text.end());
+            if (mii.hSubMenu != nullptr) {
+                collect_shortcut_rows(mii.hSubMenu, category.empty() ? text : category, out);
+                continue;
+            }
+            const std::size_t tabpos = text.find(L'\t');
+            if (tabpos != std::wstring::npos) {
+                out.push_back({category, text.substr(0, tabpos), text.substr(tabpos + 1)});
+            }
+        }
+    }
+
+    void show_shortcut_mapper_dialog() {
+        std::vector<dialogs::ShortcutRow> rows;
+        collect_shortcut_rows(menu_bar_, L"", rows);
+        rows.push_back({L"巨集", L"開始/停止錄製", L"Ctrl+Shift+R"});
+        dialogs::show_shortcut_mapper(hwnd_, rows, chrome().is_dark);
+    }
+#endif  // NOTEDIT_HAVE_DIALOGS_SIMPLE
+
+#if NOTEDIT_HAVE_DIALOGS_PREFS
+    void show_windows_list_dialog() {
+        dialogs::WindowsDialogHost host;
+        // Cookie = tab index + 1; the dialog re-queries the list after every action.
+        host.list_documents = [this]() {
+            std::vector<dialogs::WindowEntry> v;
+            for (std::size_t i = 0; i < tabs_.size(); ++i) {
+                const auto& t = tabs_[i];
+                dialogs::WindowEntry e;
+                e.id = i + 1;
+                e.name = t.tab_title();
+                e.path = t.path.wstring();
+                e.type = document_type_description(t.language);
+                e.size = t.hex_mode ? 0 : t.buffer.text().size();
+                e.modified = t.is_dirty();
+                v.push_back(std::move(e));
+            }
+            return v;
+        };
+        host.activate = [this](std::uintptr_t id) {
+            if (id >= 1 && id <= tabs_.size()) {
+                activate_tab(id - 1);
+                sync_tabs_ui();
+            }
+        };
+        host.save = [this](const std::vector<std::uintptr_t>& ids) {
+            const std::size_t keep = active_index();
+            for (const auto id : ids) {
+                if (id >= 1 && id <= tabs_.size()) {
+                    activate_tab(id - 1);
+                    cmd_file_save(false);
+                }
+            }
+            if (keep < tabs_.size()) {
+                activate_tab(keep);
+            }
+            sync_tabs_ui();
+        };
+        host.close = [this](const std::vector<std::uintptr_t>& ids) {
+            std::vector<std::uintptr_t> sorted = ids;
+            std::sort(sorted.rbegin(), sorted.rend());  // highest index first
+            for (const auto id : sorted) {
+                if (id >= 1 && id <= tabs_.size()) {
+                    close_tab_via_command(id - 1);
+                }
+            }
+        };
+        host.sort_tabs = [this](dialogs::WindowsSortKey key, bool ascending) {
+            sort_tabs(static_cast<int>(key), ascending);
+        };
+        dialogs::show_windows_dialog(hwnd_, host, chrome().is_dark);
+    }
+
+    dialogs::PreferencesModel preferences_from_settings() {
+        store_view_options_to_settings();
+        const auto& s = settings_;
+        dialogs::PreferencesModel m;
+        m.show_toolbar = s.toolbar_visible;
+        m.large_icons = s.toolbar_large;
+        m.caret_width = std::clamp(s.view_caret_width, 1, 3);
+        m.highlight_current_line = s.view_highlight_current_line;
+        m.multi_edit = s.view_multi_edit;
+        m.scroll_beyond_last_line = s.view_scroll_beyond_last_line;
+        m.line_spacing = std::clamp(static_cast<int>(std::lround((s.view_line_spacing - 1.0) * 10.0)), 0, 8);
+        m.dark_mode = chrome().is_dark;
+        m.theme = editor_theme_name(editor_theme());
+        m.show_line_numbers = s.show_line_numbers;
+        m.show_bookmark_margin = s.view_show_bookmark_margin;
+        m.show_fold_margin = s.view_show_fold_margin;
+        m.vertical_edge_column = s.view_edge_column;
+        m.tab_width = static_cast<int>(s.tab_width);
+        m.tab_to_spaces = s.view_tab_inserts_spaces;
+        m.auto_indent = static_cast<dialogs::AutoIndent>(std::clamp(s.view_auto_indent, 0, 2));
+        m.smart_highlight = s.view_smart_highlight;
+        m.match_brace_highlight = s.view_brace_highlight;
+        m.autocomplete = s.autocomplete;
+        m.autocomplete_from_char = s.autocomplete_from_char;
+        m.auto_close_paren = m.auto_close_bracket = m.auto_close_brace = s.view_auto_close_brackets;
+        m.auto_close_dquote = m.auto_close_squote = s.view_auto_close_quotes;
+        m.font_points = s.font_size;
+        m.recent_files_max = static_cast<int>(kMaxRecentFiles);
+        return m;
+    }
+
+    /// Live apply (also the final apply): model -> Settings / EditorViewOptions / frame.
+    void apply_preferences(const dialogs::PreferencesModel& m) {
+        auto& s = settings_;
+        s.toolbar_visible = m.show_toolbar;
+        s.toolbar_large = m.large_icons;
+        s.view_caret_width = std::clamp(m.caret_width, 1, 3);
+        s.view_highlight_current_line = m.highlight_current_line;
+        s.view_multi_edit = m.multi_edit;
+        s.view_scroll_beyond_last_line = m.scroll_beyond_last_line;
+        s.view_line_spacing = 1.0 + std::clamp(m.line_spacing, 0, 8) * 0.1;
+        s.show_line_numbers = m.show_line_numbers;
+        s.view_show_bookmark_margin = m.show_bookmark_margin;
+        s.view_show_fold_margin = m.show_fold_margin;
+        s.view_edge_column = std::max(0, m.vertical_edge_column);
+        s.tab_width = static_cast<std::size_t>(std::clamp(m.tab_width, 1, 16));
+        s.view_tab_inserts_spaces = m.tab_to_spaces;
+        s.view_auto_indent = static_cast<int>(m.auto_indent);
+        s.view_smart_highlight = m.smart_highlight;
+        s.view_brace_highlight = m.match_brace_highlight;
+        s.autocomplete = m.autocomplete;
+        s.autocomplete_from_char = std::clamp(m.autocomplete_from_char, 1, 9);
+        s.view_auto_close_brackets = m.auto_close_paren || m.auto_close_bracket || m.auto_close_brace;
+        s.view_auto_close_quotes = m.auto_close_dquote || m.auto_close_squote;
+        const bool font_changed = s.font_size != m.font_points;
+        s.font_size = std::clamp(m.font_points, 6, 72);
+        load_view_options_from_settings();
+        commit_view_options();
+        for (int i = 0; i < editor_theme_count(); ++i) {
+            if (m.theme == editor_theme_name(i) && i != editor_theme()) {
+                apply_theme(i);
+                break;
+            }
+        }
+        if (m.dark_mode != chrome().is_dark) {
+            toggle_dark_theme();
+        }
+        if (font_changed) {
+            rebuild_fonts();
+        }
+        layout_children();
+        invalidate_canvases();
+    }
+
+    void show_preferences_dialog() {
+        dialogs::PreferencesModel model = preferences_from_settings();
+        dialogs::PreferencesHost host;
+        for (int i = 0; i < editor_theme_count(); ++i) {
+            host.theme_names.emplace_back(editor_theme_name(i));
+        }
+        for (const auto& li : highlight::languages()) {
+            host.languages.push_back(to_wide(std::string(li.display_name)));
+        }
+        host.on_apply = [this](const dialogs::PreferencesModel& m) { apply_preferences(m); };
+        if (dialogs::show_preferences(hwnd_, model, host, chrome().is_dark)) {
+            apply_preferences(model);
+            save_settings_now();
+        }
+    }
+#endif  // NOTEDIT_HAVE_DIALOGS_PREFS
+
+    /// Text prompt: the dialogs module's input box when available.
+    std::optional<std::wstring> ask_text(const std::wstring& title, const std::wstring& prompt,
+                                         const std::wstring& initial) {
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+        dialogs::InputBoxOptions o;
+        o.title = title;
+        o.prompt = prompt;
+        o.initial = initial;
+        return dialogs::show_input_box(hwnd_, o, chrome().is_dark);
+#else
+        return prompt_text_input(hwnd_, title, prompt, initial);
+#endif
+    }
+
     void run_macro_multiple() {
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+        std::vector<std::wstring> names{L"目前錄製的巨集"};
+        for (const auto& entry : settings_.macros) {
+            names.push_back(to_wide(entry.substr(0, entry.find('\t'))));
+        }
+        const auto choice =
+            dialogs::show_run_macro_dialog(hwnd_, names, last_run_macro_choice_, chrome().is_dark);
+        if (!choice.has_value()) {
+            return;
+        }
+        last_run_macro_choice_ = *choice;
+        std::vector<std::string> steps = macro_current_;
+        if (choice->macro_index > 0 && choice->macro_index - 1 < settings_.macros.size()) {
+            const std::string& entry = settings_.macros[choice->macro_index - 1];
+            const std::size_t tabpos = entry.find('\t');
+            steps = tabpos == std::string::npos
+                        ? std::vector<std::string>{}
+                        : split_macro(std::string_view{entry}.substr(tabpos + 1));
+        }
+        if (steps.empty() || tabs_.empty()) {
+            return;
+        }
+        if (choice->until_end_of_file) {
+            // Run until the caret stops advancing or reaches the end of the document.
+            for (int guard = 0; guard < 1000000; ++guard) {
+                const auto& t = active_tab();
+                const std::size_t before = t.buffer.selections()[t.buffer.primary_selection()].head;
+                if (before >= t.buffer.char_length()) {
+                    break;
+                }
+                play_macro(steps);
+                const auto& t2 = active_tab();
+                const std::size_t after = t2.buffer.selections()[t2.buffer.primary_selection()].head;
+                if (after <= before) {
+                    break;
+                }
+            }
+        } else {
+            for (int i = 0; i < std::clamp(choice->times, 0, 100000); ++i) {
+                play_macro(steps);
+            }
+        }
+#else
+        run_macro_multiple_legacy();
+#endif
+    }
+
+    void run_macro_multiple_legacy() {
         const auto count = prompt_text_input(hwnd_, L"多次執行巨集", L"執行次數：", L"1");
         if (!count.has_value()) {
             return;
@@ -7013,6 +7520,30 @@ class MainWindow {
             case kCmdSearchMark:
                 open_find_dialog(dialogs::FindTab::Mark);
                 return true;
+            case kCmdViewSummary:
+                show_summary_dialog();
+                return true;
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+            case kCmdEditColumnEditor:
+                show_column_editor_dialog();
+                return true;
+            case kCmdSetShortcuts:
+                show_shortcut_mapper_dialog();
+                return true;
+#endif
+#if NOTEDIT_HAVE_DIALOGS_PREFS
+            case kCmdWinWindows:
+                show_windows_list_dialog();
+                return true;
+            case kCmdSetPrefs:
+                show_preferences_dialog();
+                return true;
+#endif
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+            case kCmdEditAutoComplete:
+                show_autocomplete(true);
+                return true;
+#endif
             default:
                 return false;
             }
@@ -7627,7 +8158,10 @@ class MainWindow {
                           L"命令列參數", MB_ICONINFORMATION | MB_OK);
             return true;
         case kCmdHelpAbout:
-            // PASS2: replace with the dialogs module's 關於 dialog.
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+            show_about_dialog();
+            return true;
+#endif
             ::MessageBoxW(hwnd_,
                           L"NotEdit C++20\n以現代 C++20 與原生 Win32 API 撰寫的文字／十六進位編輯器。\n\n"
                           L"介面與快捷鍵參考 Notepad++ 的配置；以 MIT 授權釋出。",
@@ -7866,6 +8400,10 @@ class MainWindow {
             if (tab.hex_mode) {
                 break;
             }
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+            show_goto_dialog();
+            break;
+#endif
             if (const auto target = prompt_line_number(hwnd_, tab.buffer.line_count());
                 target.has_value()) {
                 const std::size_t idx = *target - 1;
@@ -11620,6 +12158,8 @@ class MainWindow {
     bool find_match_case_{false};
     bool find_whole_word_{false};
     bool find_wrap_{true};
+    dialogs::RunMacroChoice last_run_macro_choice_{};
+    dialogs::ColumnEditorResult last_column_editor_{};
     wchar_t find_buf_[256]{};
     wchar_t replace_buf_[256]{};
 
