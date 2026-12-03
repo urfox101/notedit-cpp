@@ -1512,6 +1512,11 @@ class MainWindow {
             hwnd_, reinterpret_cast<HMENU>(kIdCanvasRight), hinst_, this);
 
         create_doc_map();
+        // Exact split-view scroll sync + document map viewport, driven by the editor.
+        set_scroll_hook([this](HWND) {
+            apply_scroll_sync();
+            refresh_doc_map();
+        });
         load_view_options_from_settings();
         {
             // Old settings without editor_theme: derive the family from dark_mode.
@@ -1580,19 +1585,12 @@ class MainWindow {
                 ::TranslateAcceleratorW(hwnd_, accel, &msg) != 0) {
                 continue;
             }
-            if (is_blocked_by_read_only(msg)) {
-                ::MessageBeep(MB_ICONWARNING);
-                continue;
-            }
             macro_observe(msg);
             ::TranslateMessage(&msg);
             ::DispatchMessageW(&msg);
             if (msg.message == WM_KEYUP || msg.message == WM_LBUTTONUP ||
-                msg.message == WM_MOUSEWHEEL || msg.message == WM_KEYDOWN) {
-                if (msg.message != WM_KEYDOWN) {
-                    refresh_frame_light();
-                }
-                apply_scroll_sync();
+                msg.message == WM_MOUSEWHEEL) {
+                refresh_frame_light();
             }
         }
         if (accel != nullptr) {
@@ -1635,25 +1633,6 @@ class MainWindow {
         if (m != menu_bar_) {
             apply_menu_state(m);
         }
-    }
-
-    /// Swallows editing keystrokes aimed at a canvas whose document is 設為唯讀.
-    bool is_blocked_by_read_only(const MSG& msg) const {
-        if (tabs_.empty() || (msg.hwnd != canvas_left_ && msg.hwnd != canvas_right_)) {
-            return false;
-        }
-        const int pane = msg.hwnd == canvas_right_ ? 1 : 0;
-        if (!tabs_[tab_index_for_pane(pane)].read_only) {
-            return false;
-        }
-        if (msg.message == WM_CHAR) {
-            return true;
-        }
-        if (msg.message == WM_KEYDOWN) {
-            return msg.wParam == VK_BACK || msg.wParam == VK_DELETE || msg.wParam == VK_RETURN ||
-                   msg.wParam == VK_TAB;
-        }
-        return false;
     }
 
     ~MainWindow() noexcept {
@@ -5770,6 +5749,7 @@ class MainWindow {
         v.scroll_beyond_last_line = s.view_scroll_beyond_last_line;
         v.tab_inserts_spaces = s.view_tab_inserts_spaces;
         v.multi_edit = s.view_multi_edit;
+        v.line_spacing = s.view_line_spacing;
     }
 
     void store_view_options_to_settings() {
@@ -5794,6 +5774,7 @@ class MainWindow {
         s.view_scroll_beyond_last_line = v.scroll_beyond_last_line;
         s.view_tab_inserts_spaces = v.tab_inserts_spaces;
         s.view_multi_edit = v.multi_edit;
+        s.view_line_spacing = v.line_spacing;
         s.editor_theme = editor_theme();
     }
 

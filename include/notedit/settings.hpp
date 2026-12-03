@@ -52,6 +52,9 @@ struct Settings {
     bool view_scroll_beyond_last_line{false};
     bool view_tab_inserts_spaces{false};
     bool view_multi_edit{true};
+    /// Row height multiplier (EditorViewOptions::line_spacing). The legacy "line_spacing"
+    /// key is still parsed into `line_spacing` but no longer drives the editor.
+    double view_line_spacing{1.0};
 
     /// Serializes settings to formatted JSON.
     std::string to_json() const;

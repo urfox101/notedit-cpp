@@ -163,6 +163,7 @@ std::string Settings::to_json() const {
     b("view_scroll_beyond_last_line", view_scroll_beyond_last_line);
     b("view_tab_inserts_spaces", view_tab_inserts_spaces);
     b("view_multi_edit", view_multi_edit);
+    oss << "  \"view_line_spacing\": " << view_line_spacing << ",\n";
     oss << "  \"run_history\": ";
     write_string_array(oss, run_history);
     oss << ",\n  \"macros\": ";
@@ -233,6 +234,7 @@ Settings Settings::from_json(std::string_view json_text) {
     extract_bool("view_scroll_beyond_last_line", s.view_scroll_beyond_last_line);
     extract_bool("view_tab_inserts_spaces", s.view_tab_inserts_spaces);
     extract_bool("view_multi_edit", s.view_multi_edit);
+    extract_double("view_line_spacing", s.view_line_spacing, 1.0, 3.0);
     extract_string_array(text, "recent_files", s.recent_files);
     extract_string_array(text, "run_history", s.run_history);
     extract_string_array(text, "macros", s.macros);
