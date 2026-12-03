@@ -49,6 +49,20 @@ constexpr std::array<IconSpec, kIconCount> kCatalog = {{
     {IconId::AiAssistant, "ai_assistant", "ai_assistant.svg", IDR_SVG_AI_ASSISTANT},
     {IconId::ZoomIn, "zoom_in", "zoom_in.svg", IDR_SVG_ZOOM_IN},
     {IconId::ZoomOut, "zoom_out", "zoom_out.svg", IDR_SVG_ZOOM_OUT},
+    {IconId::SaveAll, "save_all", "save_all.svg", IDR_SVG_SAVE_ALL},
+    {IconId::FileClose, "file_close", "file_close.svg", IDR_SVG_FILE_CLOSE},
+    {IconId::CloseAll, "close_all", "close_all.svg", IDR_SVG_CLOSE_ALL},
+    {IconId::Print, "print", "print.svg", IDR_SVG_PRINT},
+    {IconId::SyncVertical, "sync_vertical", "sync_vertical.svg", IDR_SVG_SYNC_VERTICAL},
+    {IconId::SyncHorizontal, "sync_horizontal", "sync_horizontal.svg", IDR_SVG_SYNC_HORIZONTAL},
+    {IconId::ShowAllChars, "show_all_chars", "show_all_chars.svg", IDR_SVG_SHOW_ALL_CHARS},
+    {IconId::IndentGuide, "indent_guide", "indent_guide.svg", IDR_SVG_INDENT_GUIDE},
+    {IconId::DocMap, "doc_map", "doc_map.svg", IDR_SVG_DOC_MAP},
+    {IconId::MacroRecord, "macro_record", "macro_record.svg", IDR_SVG_MACRO_RECORD},
+    {IconId::MacroStop, "macro_stop", "macro_stop.svg", IDR_SVG_MACRO_STOP},
+    {IconId::MacroPlay, "macro_play", "macro_play.svg", IDR_SVG_MACRO_PLAY},
+    {IconId::MacroRunMulti, "macro_run_multi", "macro_run_multi.svg", IDR_SVG_MACRO_RUN_MULTI},
+    {IconId::MacroSave, "macro_save", "macro_save.svg", IDR_SVG_MACRO_SAVE},
 }};
 
 bool iequals_ascii(std::string_view a, std::string_view b) noexcept {

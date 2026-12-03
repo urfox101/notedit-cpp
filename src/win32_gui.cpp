@@ -358,13 +358,15 @@ struct ToolbarItem {
     const wchar_t* tooltip{L""};
 };
 
-// Notepad++ toolbar order. Items whose Notepad++ counterpart has no icon in the
-// NotEdit pack yet (全部儲存、關閉、全部關閉、列印、同步捲動、顯示所有字元、縮排參考線、
-// 文件地圖、巨集) are listed in the 檔案/檢視/巨集 menus; PASS2: add SVGs and slot them here.
+// Notepad++ toolbar order, then NotEdit extras.
 constexpr ToolbarItem kToolbarItems[] = {
     {false, icons::IconId::FileNew, kCmdFileNew, L"新增 (Ctrl+N)"},
     {false, icons::IconId::FileOpen, kCmdFileOpen, L"開啟 (Ctrl+O)"},
     {false, icons::IconId::FileSave, kCmdFileSave, L"儲存 (Ctrl+S)"},
+    {false, icons::IconId::SaveAll, kCmdFileSaveAll, L"全部儲存 (Ctrl+Shift+S)"},
+    {false, icons::IconId::FileClose, kCmdFileCloseTab, L"關閉 (Ctrl+W)"},
+    {false, icons::IconId::CloseAll, kCmdFileCloseAll, L"全部關閉 (Ctrl+Shift+W)"},
+    {false, icons::IconId::Print, kCmdFilePrint, L"列印 (Ctrl+P)"},
     {true, icons::IconId::App, 0, L""},
     {false, icons::IconId::Cut, kCmdEditCut, L"剪下 (Ctrl+X)"},
     {false, icons::IconId::Copy, kCmdEditCopy, L"複製 (Ctrl+C)"},
@@ -379,10 +381,22 @@ constexpr ToolbarItem kToolbarItems[] = {
     {false, icons::IconId::ZoomIn, kCmdViewZoomIn, L"放大 (Ctrl+滑鼠滾輪向上)"},
     {false, icons::IconId::ZoomOut, kCmdViewZoomOut, L"縮小 (Ctrl+滑鼠滾輪向下)"},
     {true, icons::IconId::App, 0, L""},
-    {false, icons::IconId::WordWrap, kCmdViewWordWrap, L"自動換行"},
+    {false, icons::IconId::SyncVertical, kCmdViewSyncV, L"同步垂直捲動"},
+    {false, icons::IconId::SyncHorizontal, kCmdViewSyncH, L"同步水平捲動"},
     {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::WordWrap, kCmdViewWordWrap, L"自動換行"},
+    {false, icons::IconId::ShowAllChars, kCmdViewShowAll, L"顯示所有字元"},
+    {false, icons::IconId::IndentGuide, kCmdViewShowIndent, L"顯示縮排參考線"},
+    {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::DocMap, kCmdViewDocMap, L"文件地圖"},
     {false, icons::IconId::SidebarFunctions, kCmdViewSideFunctions, L"函式清單"},
     {false, icons::IconId::SidebarWorkspace, kCmdViewSideWorkspace, L"資料夾工作區"},
+    {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::MacroRecord, kCmdMacroRecord, L"開始錄製 (Ctrl+Shift+R)"},
+    {false, icons::IconId::MacroStop, kCmdMacroStop, L"停止錄製 (Ctrl+Shift+R)"},
+    {false, icons::IconId::MacroPlay, kCmdMacroPlay, L"播放 (Ctrl+Shift+P)"},
+    {false, icons::IconId::MacroRunMulti, kCmdMacroRunMulti, L"多次執行巨集..."},
+    {false, icons::IconId::MacroSave, kCmdMacroSave, L"儲存目前錄製的巨集..."},
     {true, icons::IconId::App, 0, L""},
     {false, icons::IconId::FindInFiles, kCmdSearchFindInFiles, L"在檔案中尋找 (Ctrl+Shift+F)"},
     {false, icons::IconId::Bookmark, kCmdBookmarkToggle, L"切換書籤 (Ctrl+F2)"},
@@ -2495,19 +2509,26 @@ class MainWindow {
         ::GetClientRect(hwnd_, &rc);
         const int w = rc.right;
         // Notepad++ layout: type | length/lines | Ln/Col/Pos | EOL | encoding | INS
-        const int p5 = dpi_scale(48);
-        const int p4 = dpi_scale(130);
-        const int p3 = dpi_scale(130);
-        const int p2 = dpi_scale(340);
-        const int p1 = dpi_scale(280);
-        int parts[6] = {
-            std::max(dpi_scale(120), w - p1 - p2 - p3 - p4 - p5),
-            std::max(dpi_scale(240), w - p2 - p3 - p4 - p5),
-            std::max(dpi_scale(360), w - p3 - p4 - p5),
-            std::max(dpi_scale(480), w - p4 - p5),
-            std::max(dpi_scale(600), w - p5),
-            -1,
-        };
+        const int p5 = dpi_scale(40);
+        const int p4 = dpi_scale(110);
+        const int p3 = dpi_scale(115);
+        const int p2 = dpi_scale(290);
+        const int p1 = dpi_scale(200);
+        // Fixed-width fields are anchored to the right; the type field takes what is left.
+        int parts[6]{};
+        parts[5] = -1;
+        parts[4] = w - p5;
+        parts[3] = parts[4] - p4;
+        parts[2] = parts[3] - p3;
+        parts[1] = parts[2] - p2;
+        parts[0] = parts[1] - p1;
+        const int min0 = dpi_scale(70);
+        if (parts[0] < min0) {
+            const int shift = min0 - parts[0];
+            for (int i = 0; i < 5; ++i) {
+                parts[i] += shift;
+            }
+        }
         ::SendMessageW(status_hwnd_, SB_SETPARTS, 6, reinterpret_cast<LPARAM>(parts));
     }
 
@@ -2709,11 +2730,11 @@ class MainWindow {
     RECT toolbar_item_rect(int target_idx) const noexcept {
         const bool large = settings_.toolbar_large;
         const int bar_h = dpi_scale(large ? 46 : 38);
-        const int btn_w = dpi_scale(large ? 38 : 30);
+        const int btn_w = dpi_scale(large ? 34 : 24);
         const int btn_h = dpi_scale(large ? 36 : 28);
         const int btn_y = (bar_h - btn_h) / 2;
-        const int gap = dpi_scale(2);
-        const int sep_w = dpi_scale(9);
+        const int gap = dpi_scale(1);
+        const int sep_w = dpi_scale(7);
         int x = dpi_scale(8);
         const int count = static_cast<int>(std::size(kToolbarItems));
         for (int i = 0; i < count; ++i) {
@@ -2776,6 +2797,10 @@ class MainWindow {
             return diff_mode_;
         case kCmdMacroRecord:
             return macro_recording_;
+        case kCmdViewSyncV:
+            return sync_v_;
+        case kCmdViewSyncH:
+            return sync_h_;
         default:
             return false;
         }
@@ -2868,7 +2893,7 @@ class MainWindow {
             ::SelectObject(mem_dc, old_pen);
         }
 
-        const int icon_sz = dpi_scale(settings_.toolbar_large ? 24 : 18);
+        const int icon_sz = dpi_scale(settings_.toolbar_large ? 24 : 16);
         const std::optional<COLORREF> disabled_tint =
             dark ? RGB(0x5C, 0x63, 0x70) : RGB(0xB4, 0xBA, 0xC2);
         const int corner = std::max(4, dpi_scale(6));
@@ -7080,6 +7105,12 @@ class MainWindow {
                 return 0;
             case kMsgCheckDisk:
                 self->check_disk_changes();
+                return 0;
+            case WM_SETFOCUS:
+                // Keep keyboard focus in the editor when the frame is (re)activated.
+                if (self->canvas_left_ != nullptr) {
+                    ::SetFocus(self->active_canvas());
+                }
                 return 0;
             case WM_ACTIVATEAPP:
                 if (wp != FALSE) {

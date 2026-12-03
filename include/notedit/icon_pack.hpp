@@ -39,6 +39,20 @@ enum class IconId : std::uint16_t {
     AiAssistant,
     ZoomIn,
     ZoomOut,
+    SaveAll,
+    FileClose,
+    CloseAll,
+    Print,
+    SyncVertical,
+    SyncHorizontal,
+    ShowAllChars,
+    IndentGuide,
+    DocMap,
+    MacroRecord,
+    MacroStop,
+    MacroPlay,
+    MacroRunMulti,
+    MacroSave,
     Count,
 };
 
@@ -77,11 +91,11 @@ std::optional<IconSpec> find_icon_by_key(std::string_view key) noexcept;
 /// Validates an SVG icon against NotEdit's strict vector subset contract.
 ValidationResult validate_svg_document(std::string_view svg_text);
 
-/// Loads and validates all 28 SVG icon files from `dir` (and optional `manifest.json`).
+/// Loads and validates all 42 SVG icon files from `dir` (and optional `manifest.json`).
 std::optional<IconPack> load_icon_pack_from_dir(const std::filesystem::path& dir,
                                                 std::string* error_out = nullptr);
 
-/// Validates and atomically exports all 28 SVG icon files (plus `manifest.json`) to `dest_dir`.
+/// Validates and atomically exports all 42 SVG icon files (plus `manifest.json`) to `dest_dir`.
 bool export_icon_pack(const IconPack& pack, const std::filesystem::path& dest_dir,
                       std::string* error_out = nullptr);
 
