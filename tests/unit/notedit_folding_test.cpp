@@ -391,3 +391,95 @@ TEST(FoldingPerformance, FiftyThousandLinesWellUnderASecond) {
         EXPECT_LT(secs, 1.0) << lang;
     }
 }
+
+// ------------------------------------------------------------------ fuzz / invariants
+
+#include "notedit/highlight.hpp"
+#include "notedit/workspace.hpp"
+
+#include <algorithm>
+#include <random>
+
+namespace {
+
+std::string random_source(std::mt19937& rng, std::size_t lines) {
+    static const char* frags[] = {
+        "{", "}", "(", ")", "[", "]", "<div>", "</div>", "<br>", "<!--", "-->", "/*", "*/",
+        "\"\"\"", "`", "begin", "end", "if", "then", "fi", "do", "done", "function", "def",
+        "class", "#if", "#endif", "#region", "#endregion", "# ", "## ", "[sec]", "@@ -1 +1 @@",
+        "\\begin{x}", "\\end{x}", "\\section{S}", "    ", "\t", "x = 1;", "foo()", "namespace a",
+        "<<EOF", "EOF", "'", "\"", "名前", "R\"(", ")\"", "--[[", "]]", "=begin", "=end", "sub", "proc"};
+    std::string out;
+    for (std::size_t i = 0; i < lines; ++i) {
+        const std::size_t parts = rng() % 6;
+        for (std::size_t k = 0; k < parts; ++k) {
+            out += frags[rng() % std::size(frags)];
+            out += rng() % 3 == 0 ? "" : " ";
+        }
+        out += rng() % 11 == 0 ? "\r\n" : "\n";
+    }
+    return out;
+}
+
+} // namespace
+
+TEST(FoldingFuzz, RangesAreAlwaysWellFormedForEveryLanguage) {
+    std::mt19937 rng(2024);
+    for (const auto& li : notedit::highlight::languages()) {
+        for (int iter = 0; iter < 40; ++iter) {
+            const std::size_t nlines = 1 + rng() % 40;
+            const std::string text = random_source(rng, nlines);
+            const std::size_t total = static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) + 1;
+            const auto r = fd::compute_fold_ranges(li.id, text);
+            std::size_t prev_start = 0;
+            bool first = true;
+            for (const auto& f : r) {
+                ASSERT_LT(f.start_line, f.end_line) << li.id << "\n" << text;
+                ASSERT_LT(f.end_line, total) << li.id << "\n" << text;
+                if (!first) {
+                    ASSERT_LT(prev_start, f.start_line) << li.id << "\n" << text;
+                }
+                prev_start = f.start_line;
+                first = false;
+            }
+            // FoldView round trip with random collapsed set.
+            std::set<std::size_t> collapsed;
+            for (const auto& f : r) {
+                if (rng() % 2 == 0) {
+                    collapsed.insert(f.start_line);
+                }
+            }
+            const fd::FoldView v(r, collapsed, total);
+            ASSERT_LE(v.visible_count(), total);
+            for (std::size_t row = 0; row < v.visible_count(); ++row) {
+                const std::size_t line = v.doc_line(row);
+                ASSERT_LT(line, total);
+                ASSERT_FALSE(v.is_hidden(line));
+                ASSERT_EQ(*v.visible_row(line), row);
+            }
+            std::size_t hidden = 0;
+            for (std::size_t line = 0; line < total; ++line) {
+                hidden += v.is_hidden(line) ? 1 : 0;
+            }
+            ASSERT_EQ(hidden + v.visible_count(), total);
+        }
+    }
+}
+
+TEST(SymbolsFuzz, SymbolsAreSortedAndInBounds) {
+    std::mt19937 rng(99);
+    for (const auto& li : notedit::highlight::languages()) {
+        for (int iter = 0; iter < 40; ++iter) {
+            const std::string text = random_source(rng, 1 + rng() % 40);
+            const std::size_t total = static_cast<std::size_t>(std::count(text.begin(), text.end(), '\n')) + 1;
+            const auto syms = notedit::workspace::extract_symbols(li.id, text);
+            std::size_t prev = 0;
+            for (const auto& s : syms) {
+                ASSERT_LT(s.line, total) << li.id;
+                ASSERT_GE(s.line, prev) << li.id;
+                ASSERT_FALSE(s.name.empty()) << li.id;
+                prev = s.line;
+            }
+        }
+    }
+}

@@ -1635,6 +1635,9 @@ std::vector<Symbol> extract_symbols(std::string_view lang_in, std::string_view t
         pos = nl + 1;
         ++idx;
     }
+    out.erase(std::remove_if(out.begin(), out.end(),
+                             [](const Symbol& s) { return s.name.empty(); }),
+              out.end());
     std::stable_sort(out.begin(), out.end(),
                      [](const Symbol& a, const Symbol& b) { return a.line < b.line; });
     return out;
