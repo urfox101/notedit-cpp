@@ -42,7 +42,7 @@ TEST(CaseConvert, CjkEmojiUntouchedAndValid) {
 TEST(CaseConvert, InvalidBytesPassThrough) {
     const std::string bad = "a\xFF" "b";
     EXPECT_EQ(to_upper(bad), "A\xFF" "B");
-    EXPECT_EQ(proper_case(bad), "A\xFF" "b");
+    EXPECT_EQ(proper_case(bad), "A\xFF" "B"); // an invalid byte ends the word
 }
 
 TEST(CaseConvert, ProperCase) {
