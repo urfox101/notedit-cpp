@@ -42,9 +42,12 @@
 #include <cctype>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <optional>
@@ -69,11 +72,13 @@ constexpr int kIdToolbar = 1007;
 constexpr UINT_PTR kTimerCaret = 2001;
 constexpr UINT_PTR kTimerRecovery = 2002;
 constexpr UINT kMsgFifDone = WM_APP + 101;
+constexpr UINT kMsgCheckDisk = WM_APP + 102;
 
 enum class SideMode {
     None,
     Workspace,
     Functions,
+    DocList,
 };
 
 enum Cmd : UINT {
@@ -172,6 +177,180 @@ enum Cmd : UINT {
     kCmdHelpAbout = 3601,
     kCmdSpellSuggestBase = 3700,
     kCmdSpellIgnore = 3710,
+
+    // ---- Notepad++-aligned frame commands (pass 1) ----
+    kCmdFileReload = 5001,
+    kCmdFileSaveAll,
+    kCmdFileRename,
+    kCmdFileCloseAll,
+    kCmdFileCloseLeft,
+    kCmdFileCloseRight,
+    kCmdFileCloseUnchanged,
+    kCmdFileRecycle,
+    kCmdFilePrint,
+    kCmdFileOpenCmd,
+    kCmdFileRestoreClosed,
+    kCmdFileOpenAllRecent,
+    kCmdFileClearRecent,
+    kCmdFileCopyDir,
+
+    kCmdEditInsertDateShort = 5101,
+    kCmdEditInsertDateLong,
+    kCmdEditToggleReadOnly,
+    kCmdEditClearReadOnlyAttr,
+    kCmdEditJoinLines,
+    kCmdEditBeginEndSelect,
+    kCmdEditStyle1,
+    kCmdEditStyle2,
+    kCmdEditStyle3,
+    kCmdEditStyle4,
+    kCmdEditStyle5,
+    kCmdEditClearStyles,
+    kCmdEditOpenFileAtCaret,
+    kCmdEditSearchWeb,
+    kCmdEditTrimBoth,
+    kCmdEditUpper,
+    kCmdEditLower,
+    kCmdEditProperCase,
+    kCmdEditSentenceCase,
+    kCmdEditInvertCase,
+    kCmdEditRandomCase,
+    kCmdEditBlockComment,
+    kCmdEditBlockUncomment,
+    kCmdEditAutoComplete,
+    kCmdEditColumnEditor,
+    kCmdEditColumnModeHelp,
+    kCmdEditMoveLineUp,
+    kCmdEditMoveLineDown,
+    kCmdEditSplitLines,
+    kCmdEditBlankAbove,
+    kCmdEditBlankBelow,
+    kCmdEditIndent,
+    kCmdEditOutdent,
+    kCmdEditHideLines,
+    kCmdEditSortCiAsc,
+    kCmdEditSortLenAsc,
+
+    kCmdSearchFindPrev = 5201,
+    kCmdSearchSelFindNext,
+    kCmdSearchSelFindPrev,
+    kCmdSearchIncremental,
+    kCmdSearchResults,
+    kCmdSearchSelectBrackets,
+    kCmdSearchMark,
+    kCmdSearchMarkAll,
+    kCmdSearchCount,
+    kCmdBookmarkPrev,
+    kCmdBookmarkClear,
+    kCmdBookmarkCut,
+    kCmdBookmarkPasteReplace,
+    kCmdBookmarkDelUnmarked,
+    kCmdIncNext,
+    kCmdIncPrev,
+    kCmdIncCase,
+    kCmdIncClose,
+
+    kCmdViewAlwaysOnTop = 5301,
+    kCmdViewFullScreen,
+    kCmdViewPostIt,
+    kCmdViewDocList,
+    kCmdViewMoveOther,
+    kCmdViewCloneOther,
+    kCmdViewSyncV,
+    kCmdViewSyncH,
+    kCmdViewSummary,
+    kCmdViewShowWs,
+    kCmdViewShowEol,
+    kCmdViewShowAll,
+    kCmdViewShowIndent,
+    kCmdViewShowWrapSym,
+    kCmdViewFoldAll,
+    kCmdViewUnfoldAll,
+    kCmdViewFoldCurrent,
+    kCmdViewUnfoldCurrent,
+    kCmdViewDocMap,
+    kCmdViewToolbar,
+    kCmdViewToolbarLarge,
+
+    kCmdEncAsUtf8 = 5401,
+    kCmdEncAsUtf8Bom,
+    kCmdEncAsUtf16Be,
+    kCmdEncAsUtf16Le,
+    kCmdEncAsBig5,
+    kCmdEncAsGbk,
+    kCmdEncAsShiftJis,
+    kCmdEncAsWin1252,
+    kCmdEncAnsi,
+
+    kCmdHashMd5Gen = 5501,
+    kCmdHashMd5File,
+    kCmdHashMd5Copy,
+    kCmdHashSha1Gen,
+    kCmdHashSha1File,
+    kCmdHashSha1Copy,
+    kCmdHashSha256Gen,
+    kCmdHashSha256File,
+    kCmdHashSha256Copy,
+    kCmdHashSha512Gen,
+    kCmdHashSha512File,
+    kCmdHashSha512Copy,
+
+    kCmdMacroRecord = 5601,
+    kCmdMacroStop,
+    kCmdMacroPlay,
+    kCmdMacroSave,
+    kCmdMacroRunMulti,
+    kCmdRunRun,
+    kCmdRunBrowser,
+    kCmdRunExplorer,
+    kCmdWinSortName,
+    kCmdWinSortPath,
+    kCmdWinSortType,
+    kCmdWinWindows,
+    kCmdSetPrefs,
+    kCmdSetShortcuts,
+    kCmdThemeNppDefault,
+    kCmdThemeNppDark,
+    kCmdThemeGithubLight,
+    kCmdThemeOneDark,
+    kCmdHelpCmdLine,
+    kCmdNextDoc,
+    kCmdPrevDoc,
+    kCmdSideOpen,
+    kCmdSideReveal,
+    kCmdSideCopyPath,
+    kCmdSideRefresh,
+    kCmdResCopy,
+    kCmdResCopyAll,
+    kCmdResClear,
+    kCmdResOpen,
+
+    kCmdLangBase = 6000,      // + index into kLanguageTable
+    kCmdRecentBase = 6100,    // + index into settings_.recent_files
+    kCmdWinDocBase = 6200,    // + tab index (window menu document list)
+    kCmdMacroBase = 6500,     // + index into settings_.macros
+    kCmdDynamicEnd = 6600,
+};
+
+constexpr std::size_t kMaxRecentFiles = 20;
+constexpr std::size_t kMaxWindowMenuDocs = 300;
+constexpr std::size_t kMaxMacros = 50;
+
+struct LanguageEntry {
+    const char* key;
+    const wchar_t* label;
+};
+
+/// Languages the highlighter understands; pass 2 can swap in a larger registry.
+constexpr LanguageEntry kLanguageTable[] = {
+    {"plain", L"純文字"},       {"c", L"C"},
+    {"cpp", L"C++"},            {"javascript", L"JavaScript"},
+    {"json", L"JSON"},          {"markdown", L"Markdown"},
+    {"powershell", L"PowerShell"}, {"python", L"Python"},
+    {"rust", L"Rust"},          {"shell", L"Shell"},
+    {"sql", L"SQL"},            {"toml", L"TOML"},
+    {"typescript", L"TypeScript"}, {"xml", L"XML / HTML"},
+    {"yaml", L"YAML"},
 };
 
 struct ToolbarItem {
@@ -181,29 +360,50 @@ struct ToolbarItem {
     const wchar_t* tooltip{L""};
 };
 
+// Notepad++ toolbar order, then NotEdit extras.
 constexpr ToolbarItem kToolbarItems[] = {
-    {false, icons::IconId::FileNew, kCmdFileNew, L"開新檔案 (Ctrl+N)"},
-    {false, icons::IconId::FileOpen, kCmdFileOpen, L"開啟檔案 (Ctrl+O)"},
-    {false, icons::IconId::FolderOpen, kCmdFileOpenWorkspace, L"開啟資料夾工作區"},
-    {false, icons::IconId::FileSave, kCmdFileSave, L"儲存檔案 (Ctrl+S)"},
+    {false, icons::IconId::FileNew, kCmdFileNew, L"新增 (Ctrl+N)"},
+    {false, icons::IconId::FileOpen, kCmdFileOpen, L"開啟 (Ctrl+O)"},
+    {false, icons::IconId::FileSave, kCmdFileSave, L"儲存 (Ctrl+S)"},
+    {false, icons::IconId::SaveAll, kCmdFileSaveAll, L"全部儲存 (Ctrl+Shift+S)"},
+    {false, icons::IconId::FileClose, kCmdFileCloseTab, L"關閉 (Ctrl+W)"},
+    {false, icons::IconId::CloseAll, kCmdFileCloseAll, L"全部關閉 (Ctrl+Shift+W)"},
+    {false, icons::IconId::Print, kCmdFilePrint, L"列印 (Ctrl+P)"},
     {true, icons::IconId::App, 0, L""},
-    {false, icons::IconId::Undo, kCmdEditUndo, L"復原 (Ctrl+Z)"},
-    {false, icons::IconId::Redo, kCmdEditRedo, L"取消復原 (Ctrl+Y)"},
     {false, icons::IconId::Cut, kCmdEditCut, L"剪下 (Ctrl+X)"},
     {false, icons::IconId::Copy, kCmdEditCopy, L"複製 (Ctrl+C)"},
     {false, icons::IconId::Paste, kCmdEditPaste, L"貼上 (Ctrl+V)"},
     {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::Undo, kCmdEditUndo, L"復原 (Ctrl+Z)"},
+    {false, icons::IconId::Redo, kCmdEditRedo, L"重做 (Ctrl+Y)"},
+    {true, icons::IconId::App, 0, L""},
     {false, icons::IconId::Search, kCmdSearchFind, L"尋找 (Ctrl+F)"},
     {false, icons::IconId::Replace, kCmdSearchReplace, L"取代 (Ctrl+H)"},
-    {false, icons::IconId::FindInFiles, kCmdSearchFindInFiles, L"在檔案中尋找／取代 (Ctrl+Shift+F)"},
-    {false, icons::IconId::Bookmark, kCmdBookmarkToggle, L"切換書籤 (Ctrl+F2)"},
     {true, icons::IconId::App, 0, L""},
-    {false, icons::IconId::SidebarWorkspace, kCmdViewSideWorkspace, L"資料夾工作區側邊欄"},
-    {false, icons::IconId::SidebarFunctions, kCmdViewSideFunctions, L"函式清單側邊欄"},
-    {false, icons::IconId::SplitView, kCmdViewSplit, L"分割檢視"},
-    {false, icons::IconId::HexMode, kCmdViewHex, L"十六進位模式 (Alt+H)"},
+    {false, icons::IconId::ZoomIn, kCmdViewZoomIn, L"放大 (Ctrl+滑鼠滾輪向上)"},
+    {false, icons::IconId::ZoomOut, kCmdViewZoomOut, L"縮小 (Ctrl+滑鼠滾輪向下)"},
+    {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::SyncVertical, kCmdViewSyncV, L"同步垂直捲動"},
+    {false, icons::IconId::SyncHorizontal, kCmdViewSyncH, L"同步水平捲動"},
+    {true, icons::IconId::App, 0, L""},
     {false, icons::IconId::WordWrap, kCmdViewWordWrap, L"自動換行"},
+    {false, icons::IconId::ShowAllChars, kCmdViewShowAll, L"顯示所有字元"},
+    {false, icons::IconId::IndentGuide, kCmdViewShowIndent, L"顯示縮排參考線"},
     {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::DocMap, kCmdViewDocMap, L"文件地圖"},
+    {false, icons::IconId::SidebarFunctions, kCmdViewSideFunctions, L"函式清單"},
+    {false, icons::IconId::SidebarWorkspace, kCmdViewSideWorkspace, L"資料夾工作區"},
+    {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::MacroRecord, kCmdMacroRecord, L"開始錄製 (Ctrl+Shift+R)"},
+    {false, icons::IconId::MacroStop, kCmdMacroStop, L"停止錄製 (Ctrl+Shift+R)"},
+    {false, icons::IconId::MacroPlay, kCmdMacroPlay, L"播放 (Ctrl+Shift+P)"},
+    {false, icons::IconId::MacroRunMulti, kCmdMacroRunMulti, L"多次執行巨集..."},
+    {false, icons::IconId::MacroSave, kCmdMacroSave, L"儲存目前錄製的巨集..."},
+    {true, icons::IconId::App, 0, L""},
+    {false, icons::IconId::FindInFiles, kCmdSearchFindInFiles, L"在檔案中尋找 (Ctrl+Shift+F)"},
+    {false, icons::IconId::Bookmark, kCmdBookmarkToggle, L"切換書籤 (Ctrl+F2)"},
+    {false, icons::IconId::HexMode, kCmdViewHex, L"十六進位模式 (Ctrl+Alt+H)"},
+    {false, icons::IconId::SplitView, kCmdViewSplit, L"分割檢視"},
     {false, icons::IconId::DiffCompare, kCmdToolsCompare, L"比較兩個檔案 (並排 Diff)"},
     {false, icons::IconId::FormatCode, kCmdXfJsonPretty, L"JSON／XML 格式化"},
     {false, icons::IconId::ZhConvert, kCmdXfS2T, L"簡體 → 繁體 (台灣詞彙)"},
@@ -368,6 +568,10 @@ struct DocumentTab {
     std::uint64_t hex_pos{0};
     bool hex_low_nibble{false};
     bool hex_ascii_pane{false};
+    // frame: 設為唯讀 flag and last-seen on-disk timestamp for change detection
+    bool read_only{false};
+    std::optional<std::filesystem::file_time_type> disk_time{};
+    int untitled_no{0};
     std::shared_ptr<editor::EditorDocState> ed{std::make_shared<editor::EditorDocState>()};
 
     bool is_pristine_untitled() const noexcept {
@@ -377,10 +581,134 @@ struct DocumentTab {
     bool is_dirty() const noexcept { return hex_mode ? hex_modified : buffer.is_modified(); }
 
     std::wstring tab_title() const {
-        const std::wstring base = path.empty() ? L"新文件" : path.filename().wstring();
-        return is_dirty() ? (L"● " + base) : base;
+        if (!path.empty()) {
+            return path.filename().wstring();
+        }
+        return L"新文件 " + std::to_wstring(std::max(1, untitled_no));
     }
 };
+
+std::optional<std::wstring> prompt_text_input(HWND parent, const std::wstring& title,
+                                              const std::wstring& label,
+                                              const std::wstring& initial) {
+    struct DialogState {
+        std::optional<std::wstring> result{};
+        HWND edit{nullptr};
+    };
+    DialogState state;
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+        auto* st = reinterpret_cast<DialogState*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+            st = static_cast<DialogState*>(cs->lpCreateParams);
+            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(st));
+        }
+        if (st != nullptr) {
+            if (msg == WM_COMMAND) {
+                const WORD id = LOWORD(wp);
+                if (id == IDOK) {
+                    const int len = ::GetWindowTextLengthW(st->edit);
+                    std::wstring buf(static_cast<std::size_t>(len) + 1, L'\0');
+                    ::GetWindowTextW(st->edit, buf.data(), len + 1);
+                    buf.resize(static_cast<std::size_t>(len));
+                    st->result = buf;
+                    ::DestroyWindow(hwnd);
+                    return 0;
+                }
+                if (id == IDCANCEL) {
+                    ::DestroyWindow(hwnd);
+                    return 0;
+                }
+            } else if (msg == WM_CLOSE) {
+                ::DestroyWindow(hwnd);
+                return 0;
+            }
+        }
+        return ::DefWindowProcW(hwnd, msg, wp, lp);
+    };
+    wc.hInstance = ::GetModuleHandleW(nullptr);
+    wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.lpszClassName = L"NotEditTextInputDlg";
+    ::RegisterClassExW(&wc);
+
+    RECT prc{};
+    ::GetWindowRect(parent, &prc);
+    constexpr int kW = 520;
+    constexpr int kH = 140;
+    const int x = prc.left + (prc.right - prc.left - kW) / 2;
+    const int y = prc.top + (prc.bottom - prc.top - kH) / 2;
+    HWND dlg = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"NotEditTextInputDlg", title.c_str(),
+                                 WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, kW, kH,
+                                 parent, nullptr, wc.hInstance, &state);
+    if (dlg == nullptr) {
+        return std::nullopt;
+    }
+    HFONT font = static_cast<HFONT>(::GetStockObject(DEFAULT_GUI_FONT));
+    HWND lbl = ::CreateWindowExW(0, L"STATIC", label.c_str(), WS_CHILD | WS_VISIBLE, 14, 12, 480,
+                                 20, dlg, nullptr, wc.hInstance, nullptr);
+    state.edit = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", initial.c_str(),
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 14, 36, 478,
+                                   24, dlg, nullptr, wc.hInstance, nullptr);
+    HWND ok_btn = ::CreateWindowExW(
+        0, L"BUTTON", L"確定", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 334, 72, 74,
+        26, dlg, reinterpret_cast<HMENU>(IDOK), wc.hInstance, nullptr);
+    HWND cancel_btn = ::CreateWindowExW(
+        0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 418, 72, 74, 26,
+        dlg, reinterpret_cast<HMENU>(IDCANCEL), wc.hInstance, nullptr);
+    for (HWND h : {lbl, state.edit, ok_btn, cancel_btn}) {
+        ::SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+    }
+    ::SendMessageW(state.edit, EM_SETSEL, 0, -1);
+    ::EnableWindow(parent, FALSE);
+    ::SetFocus(state.edit);
+
+    MSG msg{};
+    while (::IsWindow(dlg) != 0 && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_RETURN) {
+            ::SendMessageW(dlg, WM_COMMAND, IDOK, 0);
+            continue;
+        }
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            ::SendMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
+            continue;
+        }
+        ::TranslateMessage(&msg);
+        ::DispatchMessageW(&msg);
+    }
+    ::EnableWindow(parent, TRUE);
+    ::SetForegroundWindow(parent);
+    return state.result;
+}
+
+/// Asks 儲存/不儲存/取消 like Notepad++. Returns IDYES, IDNO or IDCANCEL.
+int ask_save_changes(HWND owner, const std::wstring& doc_name) {
+    const std::wstring msg = L"儲存檔案 \"" + doc_name + L"\" ?";
+    return ::MessageBoxW(owner, msg.c_str(), L"儲存", MB_YESNOCANCEL | MB_ICONQUESTION);
+}
+
+std::wstring expand_run_vars(std::wstring cmd, const std::filesystem::path& file,
+                             const std::wstring& current_word) {
+    const std::pair<std::wstring, std::wstring> vars[] = {
+        {L"$(FULL_CURRENT_PATH)", file.wstring()},
+        {L"$(CURRENT_DIRECTORY)", file.parent_path().wstring()},
+        {L"$(FILE_NAME)", file.filename().wstring()},
+        {L"$(NAME_PART)", file.stem().wstring()},
+        {L"$(EXT_PART)", file.extension().wstring()},
+        {L"$(CURRENT_WORD)", current_word},
+    };
+    for (const auto& [key, val] : vars) {
+        std::size_t pos = 0;
+        while ((pos = cmd.find(key, pos)) != std::wstring::npos) {
+            cmd.replace(pos, key.size(), val);
+            pos += val.size();
+        }
+    }
+    return cmd;
+}
 
 std::optional<std::filesystem::path> browse_folder_dialog(HWND owner) {
     BROWSEINFOW bi{};
@@ -875,6 +1203,11 @@ class MainWindow {
 
     bool create(const std::vector<std::filesystem::path>& initial_files) {
         register_classes();
+        try {
+            settings_ = Settings::load(settings_path());
+        } catch (...) {
+            settings_ = Settings{};
+        }
 
         hwnd_ = ::CreateWindowExW(WS_EX_ACCEPTFILES, L"NotEditMainWindow", L"NotEdit C++20",
                                   WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT,
@@ -901,9 +1234,10 @@ class MainWindow {
             }
         }
 
-        tab_hwnd_ = ::CreateWindowExW(
-            0, WC_TABCONTROLW, L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS | TCS_TABS, 0, 0, 0, 0,
-            hwnd_, reinterpret_cast<HMENU>(kIdTabCtrl), hinst_, nullptr);
+        tab_hwnd_ = ::CreateWindowExW(0, L"NotEditTabBar", L"",
+                                      WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 0, 0, hwnd_,
+                                      reinterpret_cast<HMENU>(kIdTabCtrl), hinst_, this);
+        init_tab_tooltip();
         status_hwnd_ = ::CreateWindowExW(0, STATUSCLASSNAMEW, L"",
                                          WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP, 0, 0, 0, 0, hwnd_,
                                          reinterpret_cast<HMENU>(kIdStatusBar), hinst_, nullptr);
@@ -935,6 +1269,14 @@ class MainWindow {
             refresh_sidebar();
         }
 
+        for (auto& t : tabs_) {
+            if (t.path.empty() && t.untitled_no == 0) {
+                t.untitled_no = ++untitled_counter_;
+            }
+        }
+        if (settings_.always_on_top) {
+            apply_always_on_top();
+        }
         layout_children();
         ::ShowWindow(hwnd_, SW_SHOW);
         ::UpdateWindow(hwnd_);
@@ -951,17 +1293,98 @@ class MainWindow {
             if (find_dlg_ != nullptr && ::IsDialogMessageW(find_dlg_, &msg) != 0) {
                 continue;
             }
-            if (accel != nullptr && ::TranslateAcceleratorW(hwnd_, accel, &msg) != 0) {
+            // Incremental search bar keys: Enter = next (Shift+Enter = previous), Esc closes.
+            if (inc_edit_ != nullptr && msg.hwnd == inc_edit_ && msg.message == WM_KEYDOWN) {
+                if (msg.wParam == VK_RETURN) {
+                    incremental_search(::GetKeyState(VK_SHIFT) >= 0, false);
+                    continue;
+                }
+                if (msg.wParam == VK_ESCAPE) {
+                    show_incremental_bar(false);
+                    continue;
+                }
+            }
+            if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
+                // Accelerators honour the grey state of menu items, so refresh it first.
+                refresh_menu_states(menu_bar_);
+            }
+            if (accel != nullptr && (inc_edit_ == nullptr || msg.hwnd != inc_edit_) &&
+                ::TranslateAcceleratorW(hwnd_, accel, &msg) != 0) {
                 continue;
             }
+            if (is_blocked_by_read_only(msg)) {
+                ::MessageBeep(MB_ICONWARNING);
+                continue;
+            }
+            macro_observe(msg);
             ::TranslateMessage(&msg);
             ::DispatchMessageW(&msg);
+            if (msg.message == WM_KEYUP || msg.message == WM_LBUTTONUP ||
+                msg.message == WM_MOUSEWHEEL || msg.message == WM_KEYDOWN) {
+                if (msg.message != WM_KEYDOWN) {
+                    refresh_frame_light();
+                }
+                apply_scroll_sync();
+            }
         }
         if (accel != nullptr) {
             ::DestroyAcceleratorTable(accel);
         }
         wait_fif_thread();
         return static_cast<int>(msg.wParam);
+    }
+
+    /// Cheap refresh after editor input: toolbar enable state, tab save-state marks, title.
+    void refresh_frame_light() {
+        invalidate_toolbar();
+        if (tab_hwnd_ != nullptr) {
+            ::InvalidateRect(tab_hwnd_, nullptr, FALSE);
+        }
+        if (!tabs_.empty()) {
+            const auto& at = active_tab();
+            const std::wstring title = (at.is_dirty() ? L"*" : L"") +
+                                       (at.path.empty() ? at.tab_title() : at.path.wstring()) +
+                                       L" - NotEdit";
+            wchar_t cur[1024]{};
+            ::GetWindowTextW(hwnd_, cur, 1024);
+            if (title != cur) {
+                ::SetWindowTextW(hwnd_, title.c_str());
+            }
+        }
+    }
+
+    void refresh_menu_states(HMENU m) {
+        if (m == nullptr) {
+            return;
+        }
+        const int count = ::GetMenuItemCount(m);
+        for (int i = 0; i < count; ++i) {
+            if (HMENU sub = ::GetSubMenu(m, i); sub != nullptr) {
+                refresh_menu_states(sub);
+            }
+        }
+        if (m != menu_bar_) {
+            apply_menu_state(m);
+        }
+    }
+
+    /// Swallows editing keystrokes aimed at a canvas whose document is 設為唯讀.
+    bool is_blocked_by_read_only(const MSG& msg) const {
+        if (tabs_.empty() || (msg.hwnd != canvas_left_ && msg.hwnd != canvas_right_)) {
+            return false;
+        }
+        const int pane = msg.hwnd == canvas_right_ ? 1 : 0;
+        if (!tabs_[tab_index_for_pane(pane)].read_only) {
+            return false;
+        }
+        if (msg.message == WM_CHAR) {
+            return true;
+        }
+        if (msg.message == WM_KEYDOWN) {
+            return msg.wParam == VK_BACK || msg.wParam == VK_DELETE || msg.wParam == VK_RETURN ||
+                   msg.wParam == VK_TAB;
+        }
+        return false;
     }
 
     ~MainWindow() noexcept {
@@ -1187,6 +1610,24 @@ class MainWindow {
         tb.lpszClassName = L"NotEditToolbar";
         ::RegisterClassExW(&tb);
 
+        WNDCLASSEXW tbar{};
+        tbar.cbSize = sizeof(tbar);
+        tbar.style = CS_DBLCLKS;
+        tbar.lpfnWndProc = &MainWindow::tab_bar_wnd_proc;
+        tbar.hInstance = hinst_;
+        tbar.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+        tbar.lpszClassName = L"NotEditTabBar";
+        ::RegisterClassExW(&tbar);
+
+        WNDCLASSEXW ib{};
+        ib.cbSize = sizeof(ib);
+        ib.lpfnWndProc = &MainWindow::inc_bar_wnd_proc;
+        ib.hInstance = hinst_;
+        ib.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+        ib.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+        ib.lpszClassName = L"NotEditIncBar";
+        ::RegisterClassExW(&ib);
+
         WNDCLASSEXW cv{};
         cv.cbSize = sizeof(cv);
         cv.style = CS_DBLCLKS;
@@ -1197,166 +1638,714 @@ class MainWindow {
         ::RegisterClassExW(&cv);
     }
 
+    // ---------------------------------------------------------------- menus
+    static void menu_add(HMENU m, UINT id, const wchar_t* text) {
+        ::AppendMenuW(m, MF_STRING, id, text);
+    }
+    static void menu_sep(HMENU m) { ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr); }
+    static HMENU menu_sub(HMENU parent, const wchar_t* text) {
+        HMENU sub = ::CreatePopupMenu();
+        ::AppendMenuW(parent, MF_POPUP, reinterpret_cast<UINT_PTR>(sub), text);
+        return sub;
+    }
+
     HMENU build_menu() {
         HMENU bar = ::CreateMenu();
 
-        HMENU m_file = ::CreatePopupMenu();
-        ::AppendMenuW(m_file, MF_STRING, kCmdFileNew, L"開新檔案(&N)\tCtrl+N");
-        ::AppendMenuW(m_file, MF_STRING, kCmdFileOpen, L"開啟檔案(&O)...\tCtrl+O");
-        ::AppendMenuW(m_file, MF_STRING, kCmdFileOpenWorkspace, L"開啟資料夾作為工作區...");
-        ::AppendMenuW(m_file, MF_STRING, kCmdFileSave, L"儲存(&S)\tCtrl+S");
-        ::AppendMenuW(m_file, MF_STRING, kCmdFileSaveAs, L"另存新檔(&A)...\tCtrl+Shift+S");
-        ::AppendMenuW(m_file, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_file, MF_STRING, kCmdFileExportHtml, L"匯出 Markdown 為 HTML...");
-        ::AppendMenuW(m_file, MF_STRING, kCmdFileCloseTab, L"關閉分頁(&W)\tCtrl+W");
-        ::AppendMenuW(m_file, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_file, MF_STRING, kCmdFileExit, L"結束(&X)\tAlt+F4");
-        ::AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_file), L"檔案(&F)");
+        // 檔案(F)
+        HMENU f = menu_sub(bar, L"檔案(&F)");
+        menu_add(f, kCmdFileNew, L"新增(&N)\tCtrl+N");
+        menu_add(f, kCmdFileOpen, L"開啟舊檔(&O)...\tCtrl+O");
+        HMENU f_folder = menu_sub(f, L"開啟檔案所在資料夾");
+        menu_add(f_folder, kCmdFileOpenFolder, L"檔案總管");
+        menu_add(f_folder, kCmdFileOpenCmd, L"命令提示字元");
+        menu_add(f, kCmdFileOpenWorkspace, L"開啟資料夾作為工作區...");
+        menu_add(f, kCmdFileReload, L"重新載入(&R)");
+        menu_add(f, kCmdFileSave, L"儲存(&S)\tCtrl+S");
+        menu_add(f, kCmdFileSaveAs, L"另存新檔(&A)...\tCtrl+Alt+S");
+        menu_add(f, kCmdFileSaveAll, L"全部儲存(&V)\tCtrl+Shift+S");
+        menu_add(f, kCmdFileRename, L"重新命名(&M)...");
+        menu_add(f, kCmdFileCloseTab, L"關閉(&C)\tCtrl+W");
+        menu_add(f, kCmdFileCloseAll, L"全部關閉(&L)\tCtrl+Shift+W");
+        HMENU f_more = menu_sub(f, L"更多關閉方式");
+        menu_add(f_more, kCmdFileCloseOthers, L"關閉其他檔案");
+        menu_add(f_more, kCmdFileCloseLeft, L"關閉左側全部檔案");
+        menu_add(f_more, kCmdFileCloseRight, L"關閉右側全部檔案");
+        menu_add(f_more, kCmdFileCloseUnchanged, L"關閉所有未變更的檔案");
+        menu_add(f, kCmdFileRecycle, L"移至資源回收筒");
+        menu_sep(f);
+        menu_add(f, kCmdFileExportHtml, L"匯出 Markdown 為 HTML...");
+        menu_add(f, kCmdFilePrint, L"列印(&P)...\tCtrl+P");
+        menu_sep(f);
+        recent_menu_ = menu_sub(f, L"最近開啟的檔案");
+        rebuild_recent_menu();
+        menu_sep(f);
+        menu_add(f, kCmdFileExit, L"結束(&X)\tAlt+F4");
 
-        HMENU m_edit = ::CreatePopupMenu();
-        ::AppendMenuW(m_edit, MF_STRING, kCmdEditUndo, L"復原(&U)\tCtrl+Z");
-        ::AppendMenuW(m_edit, MF_STRING, kCmdEditRedo, L"取消復原(&R)\tCtrl+Y");
-        ::AppendMenuW(m_edit, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_edit, MF_STRING, kCmdEditCut, L"剪下(&T)\tCtrl+X");
-        ::AppendMenuW(m_edit, MF_STRING, kCmdEditCopy, L"複製(&C)\tCtrl+C");
-        ::AppendMenuW(m_edit, MF_STRING, kCmdEditPaste, L"貼上(&P)\tCtrl+V");
-        ::AppendMenuW(m_edit, MF_STRING, kCmdEditSelectAll, L"全選(&A)\tCtrl+A");
-        ::AppendMenuW(m_edit, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_edit, MF_STRING, kCmdEditDupLine, L"複製目前行\tCtrl+D");
-        ::AppendMenuW(m_edit, MF_STRING, kCmdEditDelLine, L"刪除目前行");
-        ::AppendMenuW(m_edit, MF_STRING, kCmdEditToggleComment, L"切換單行註解\tCtrl+Q");
-        ::AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_edit), L"編輯(&E)");
+        // 編輯(E)
+        HMENU e = menu_sub(bar, L"編輯(&E)");
+        menu_add(e, kCmdEditUndo, L"復原(&U)\tCtrl+Z");
+        menu_add(e, kCmdEditRedo, L"重做(&R)\tCtrl+Y");
+        menu_sep(e);
+        menu_add(e, kCmdEditCut, L"剪下(&T)\tCtrl+X");
+        menu_add(e, kCmdEditCopy, L"複製(&C)\tCtrl+C");
+        menu_add(e, kCmdEditPaste, L"貼上(&P)\tCtrl+V");
+        menu_add(e, kCmdEditDelete, L"刪除(&D)\tDel");
+        menu_add(e, kCmdEditSelectAll, L"全選(&S)\tCtrl+A");
+        menu_add(e, kCmdEditBeginEndSelect, L"開始/結束選取");
+        menu_sep(e);
+        HMENU e_clip = menu_sub(e, L"複製到剪貼簿");
+        menu_add(e_clip, kCmdFileCopyPath, L"複製完整檔案路徑");
+        menu_add(e_clip, kCmdFileCopyName, L"複製檔案名稱");
+        menu_add(e_clip, kCmdFileCopyDir, L"複製目前目錄路徑");
+        HMENU e_indent = menu_sub(e, L"縮排");
+        menu_add(e_indent, kCmdEditIndent, L"增加縮排\tTab");
+        menu_add(e_indent, kCmdEditOutdent, L"減少縮排\tShift+Tab");
+        HMENU e_case = menu_sub(e, L"轉換大小寫");
+        menu_add(e_case, kCmdEditUpper, L"轉為大寫(&U)\tCtrl+Shift+U");
+        menu_add(e_case, kCmdEditLower, L"轉為小寫(&L)\tCtrl+U");
+        menu_add(e_case, kCmdEditProperCase, L"每字首字大寫 (Proper Case)");
+        menu_add(e_case, kCmdEditSentenceCase, L"句首大寫 (Sentence case)");
+        menu_add(e_case, kCmdEditInvertCase, L"大小寫反轉");
+        menu_add(e_case, kCmdEditRandomCase, L"隨機大小寫");
+        HMENU e_line = menu_sub(e, L"行操作");
+        menu_add(e_line, kCmdEditDupLine, L"複製目前行\tCtrl+D");
+        menu_add(e_line, kCmdEditDelLine, L"刪除目前行\tCtrl+Shift+L");
+        menu_add(e_line, kCmdXfUnique, L"移除重複行");
+        menu_add(e_line, kCmdEditSplitLines, L"分割行\tCtrl+I");
+        menu_add(e_line, kCmdEditJoinLines, L"合併行\tCtrl+J");
+        menu_add(e_line, kCmdEditMoveLineUp, L"上移目前行\tCtrl+Shift+Up");
+        menu_add(e_line, kCmdEditMoveLineDown, L"下移目前行\tCtrl+Shift+Down");
+        menu_add(e_line, kCmdXfDelEmpty, L"移除空行 (包含空白字元)");
+        menu_add(e_line, kCmdEditBlankAbove, L"在上方插入空白行\tCtrl+Alt+Enter");
+        menu_add(e_line, kCmdEditBlankBelow, L"在下方插入空白行\tCtrl+Alt+Shift+Enter");
+        menu_sep(e_line);
+        menu_add(e_line, kCmdXfReverse, L"反轉行順序");
+        menu_add(e_line, kCmdXfSortAsc, L"依字典順序遞增排序行");
+        menu_add(e_line, kCmdXfSortDesc, L"依字典順序遞減排序行");
+        menu_add(e_line, kCmdXfSortNatural, L"依自然順序排序行");
+        menu_add(e_line, kCmdEditSortCiAsc, L"依字典順序遞增排序行 (忽略大小寫)");
+        menu_add(e_line, kCmdEditSortLenAsc, L"依長度遞增排序行");
+        HMENU e_comment = menu_sub(e, L"註解/取消註解");
+        menu_add(e_comment, kCmdEditToggleComment, L"切換單行註解\tCtrl+Q");
+        menu_add(e_comment, kCmdEditBlockComment, L"區塊註解\tCtrl+Shift+Q");
+        menu_add(e_comment, kCmdEditBlockUncomment, L"取消區塊註解");
+        HMENU e_auto = menu_sub(e, L"自動完成");
+        menu_add(e_auto, kCmdEditAutoComplete, L"單字自動完成\tCtrl+Enter");
+        HMENU e_eol = menu_sub(e, L"換行格式轉換");
+        menu_add(e_eol, kCmdEolCrlf, L"轉換為 Windows 格式 (CR LF)");
+        menu_add(e_eol, kCmdEolLf, L"轉換為 Unix 格式 (LF)");
+        menu_add(e_eol, kCmdEolCr, L"轉換為 Macintosh 格式 (CR)");
+        HMENU e_blank = menu_sub(e, L"空白字元操作");
+        menu_add(e_blank, kCmdXfTrimTrail, L"移除行尾空白");
+        menu_add(e_blank, kCmdXfTrimLead, L"移除行首空白");
+        menu_add(e_blank, kCmdEditTrimBoth, L"移除行首與行尾空白");
+        menu_sep(e_blank);
+        menu_add(e_blank, kCmdXfTabToSpace, L"TAB 轉為空白");
+        menu_add(e_blank, kCmdXfSpaceToTab, L"空白轉為 TAB (全部)");
+        HMENU e_conv = menu_sub(e, L"文字轉換");
+        menu_add(e_conv, kCmdXfFullwidth, L"半形轉全形");
+        menu_add(e_conv, kCmdXfHalfwidth, L"全形轉半形");
+        menu_sep(e_conv);
+        menu_add(e_conv, kCmdXfS2T, L"簡體 → 繁體 (台灣詞彙)");
+        menu_add(e_conv, kCmdXfT2S, L"繁體 → 簡體 (詞彙轉換)");
+        HMENU e_date = menu_sub(e, L"插入");
+        menu_add(e_date, kCmdEditInsertDateShort, L"日期時間 (短格式)");
+        menu_add(e_date, kCmdEditInsertDateLong, L"日期時間 (長格式)");
+        menu_sep(e);
+        menu_add(e, kCmdEditColumnModeHelp, L"直行模式說明...");
+        menu_add(e, kCmdEditColumnEditor, L"直行編輯器...\tAlt+C");
+        menu_sep(e);
+        menu_add(e, kCmdEditToggleReadOnly, L"設為唯讀");
+        menu_add(e, kCmdEditClearReadOnlyAttr, L"清除檔案的唯讀屬性");
 
-        HMENU m_search = ::CreatePopupMenu();
-        ::AppendMenuW(m_search, MF_STRING, kCmdSearchFind, L"尋找(&F)...\tCtrl+F");
-        ::AppendMenuW(m_search, MF_STRING, kCmdSearchReplace, L"取代(&R)...\tCtrl+H");
-        ::AppendMenuW(m_search, MF_STRING, kCmdSearchFindNext, L"尋找下一個\tF3");
-        ::AppendMenuW(m_search, MF_STRING, kCmdSearchFindInFiles,
-                      L"在檔案中尋找／取代...\tCtrl+Shift+F");
-        ::AppendMenuW(m_search, MF_STRING, kCmdSearchUndoRif, L"復原檔案取代 (.bak)");
-        ::AppendMenuW(m_search, MF_STRING, kCmdSearchToggleRegex, L"使用規則運算式搜尋 (Regex)");
-        ::AppendMenuW(m_search, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_search, MF_STRING, kCmdSearchGotoLine, L"跳至行(&G)...\tCtrl+G");
-        ::AppendMenuW(m_search, MF_STRING, kCmdSearchGotoBracket, L"跳至對應括號\tCtrl+B");
-        ::AppendMenuW(m_search, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_search, MF_STRING, kCmdBookmarkToggle, L"切換書籤\tCtrl+F2");
-        ::AppendMenuW(m_search, MF_STRING, kCmdBookmarkNext, L"下一個書籤\tF2");
-        ::AppendMenuW(m_search, MF_STRING, kCmdBookmarkInvert, L"反轉書籤");
-        ::AppendMenuW(m_search, MF_STRING, kCmdBookmarkCopy, L"複製書籤行");
-        ::AppendMenuW(m_search, MF_STRING, kCmdBookmarkDelete, L"刪除書籤行");
-        ::AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_search), L"搜尋(&S)");
+        // 搜尋(S)
+        HMENU s = menu_sub(bar, L"搜尋(&S)");
+        menu_add(s, kCmdSearchFind, L"尋找(&F)...\tCtrl+F");
+        menu_add(s, kCmdSearchFindInFiles, L"在檔案中尋找...\tCtrl+Shift+F");
+        menu_add(s, kCmdSearchFindNext, L"尋找下一個(&N)\tF3");
+        menu_add(s, kCmdSearchFindPrev, L"尋找上一個(&P)\tShift+F3");
+        menu_add(s, kCmdSearchSelFindNext, L"選取並尋找下一個\tCtrl+F3");
+        menu_add(s, kCmdSearchSelFindPrev, L"選取並尋找上一個\tCtrl+Shift+F3");
+        menu_add(s, kCmdSearchReplace, L"取代(&R)...\tCtrl+H");
+        menu_add(s, kCmdSearchIncremental, L"漸進式搜尋(&I)\tCtrl+Alt+I");
+        menu_add(s, kCmdSearchResults, L"搜尋結果視窗\tF7");
+        menu_add(s, kCmdSearchUndoRif, L"復原檔案取代 (.bak)");
+        menu_add(s, kCmdSearchToggleRegex, L"使用規則運算式搜尋 (Regex)");
+        menu_sep(s);
+        menu_add(s, kCmdSearchGotoLine, L"到(&G)...\tCtrl+G");
+        menu_add(s, kCmdSearchGotoBracket, L"到對應括號(&M)\tCtrl+B");
+        menu_add(s, kCmdSearchSelectBrackets, L"選取括號間所有文字\tCtrl+Alt+B");
+        menu_add(s, kCmdSearchMark, L"標記(&K)...");
+        menu_add(s, kCmdSearchMarkAll, L"全部標記");
+        menu_add(s, kCmdSearchCount, L"計數");
+        menu_sep(s);
+        HMENU s_bm = menu_sub(s, L"書籤");
+        menu_add(s_bm, kCmdBookmarkToggle, L"切換書籤\tCtrl+F2");
+        menu_add(s_bm, kCmdBookmarkNext, L"下一個書籤\tF2");
+        menu_add(s_bm, kCmdBookmarkPrev, L"上一個書籤\tShift+F2");
+        menu_add(s_bm, kCmdBookmarkClear, L"清除所有書籤");
+        menu_add(s_bm, kCmdBookmarkCut, L"剪下書籤行");
+        menu_add(s_bm, kCmdBookmarkCopy, L"複製書籤行");
+        menu_add(s_bm, kCmdBookmarkPasteReplace, L"貼上以取代書籤行");
+        menu_add(s_bm, kCmdBookmarkDelete, L"刪除書籤行");
+        menu_add(s_bm, kCmdBookmarkDelUnmarked, L"刪除未標記的行");
+        menu_add(s_bm, kCmdBookmarkInvert, L"反向書籤");
 
-        HMENU m_xf = ::CreatePopupMenu();
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfSortNatural, L"自然排序行");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfSortAsc, L"遞增排序行");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfSortDesc, L"遞減排序行");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfReverse, L"反轉行順序");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfUnique, L"移除重複行");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfDelEmpty, L"刪除空行");
-        ::AppendMenuW(m_xf, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfTrimLead, L"移除行首空白");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfTrimTrail, L"移除行尾空白");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfFullwidth, L"半形轉全形");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfHalfwidth, L"全形轉半形");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfTabToSpace, L"Tab 轉空白");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfSpaceToTab, L"空白轉 Tab");
-        ::AppendMenuW(m_xf, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfJsonPretty, L"JSON 格式化");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfJsonMinify, L"JSON 壓縮");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfXmlPretty, L"XML 格式化");
-        ::AppendMenuW(m_xf, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfS2T, L"簡體 → 繁體 (台灣詞彙)");
-        ::AppendMenuW(m_xf, MF_STRING, kCmdXfT2S, L"繁體 → 簡體 (詞彙轉換)");
-        ::AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_xf), L"轉換(&C)");
+        // 檢視(V)
+        HMENU v = menu_sub(bar, L"檢視(&V)");
+        menu_add(v, kCmdViewAlwaysOnTop, L"永遠在最上層");
+        menu_add(v, kCmdViewFullScreen, L"切換全螢幕模式\tF11");
+        menu_add(v, kCmdViewPostIt, L"便利貼模式\tF12");
+        menu_sep(v);
+        HMENU v_sym = menu_sub(v, L"顯示符號");
+        menu_add(v_sym, kCmdViewShowWs, L"顯示空白與 TAB");
+        menu_add(v_sym, kCmdViewShowEol, L"顯示行尾符號");
+        menu_add(v_sym, kCmdViewShowAll, L"顯示所有字元");
+        menu_sep(v_sym);
+        menu_add(v_sym, kCmdViewShowIndent, L"顯示縮排參考線");
+        menu_add(v_sym, kCmdViewShowWrapSym, L"顯示換行符號");
+        HMENU v_zoom = menu_sub(v, L"縮放");
+        menu_add(v_zoom, kCmdViewZoomIn, L"放大\tCtrl+滑鼠滾輪向上 / Ctrl++");
+        menu_add(v_zoom, kCmdViewZoomOut, L"縮小\tCtrl+滑鼠滾輪向下 / Ctrl+-");
+        menu_add(v_zoom, kCmdViewZoomReset, L"恢復預設縮放\tCtrl+0");
+        menu_sep(v);
+        menu_add(v, kCmdViewLineNumbers, L"顯示行號");
+        menu_add(v, kCmdViewWordWrap, L"自動換行(&W)");
+        menu_add(v, kCmdViewTypewriter, L"打字機模式 (游標置中)");
+        menu_add(v, kCmdViewSpellCheck, L"拼字檢查 (英文)");
+        menu_add(v, kCmdViewHex, L"十六進位模式\tCtrl+Alt+H");
+        menu_add(v, kCmdViewToolbar, L"顯示工具列");
+        menu_sep(v);
+        menu_add(v, kCmdViewFoldAll, L"摺疊全部\tAlt+0");
+        menu_add(v, kCmdViewUnfoldAll, L"展開全部\tAlt+Shift+0");
+        menu_add(v, kCmdViewFoldCurrent, L"摺疊目前層級\tCtrl+Alt+F");
+        menu_add(v, kCmdViewUnfoldCurrent, L"展開目前層級\tCtrl+Alt+Shift+F");
+        menu_add(v, kCmdEditHideLines, L"隱藏行\tAlt+H");
+        menu_sep(v);
+        menu_add(v, kCmdViewSummary, L"摘要...");
+        menu_sep(v);
+        menu_add(v, kCmdViewDocMap, L"文件地圖");
+        menu_add(v, kCmdViewDocList, L"文件清單");
+        menu_add(v, kCmdViewSideFunctions, L"函式清單");
+        menu_add(v, kCmdViewSideWorkspace, L"資料夾工作區");
+        menu_add(v, kCmdViewBottomPanel, L"搜尋結果面板");
+        menu_sep(v);
+        menu_add(v, kCmdViewSplit, L"分割檢視 (雙檢視)");
+        menu_add(v, kCmdViewSwitchPane, L"聚焦於另一個檢視\tF8");
+        menu_add(v, kCmdViewMoveOther, L"移到另一個檢視");
+        menu_add(v, kCmdViewCloneOther, L"複製到另一個檢視");
+        menu_add(v, kCmdViewSyncV, L"同步垂直捲動");
+        menu_add(v, kCmdViewSyncH, L"同步水平捲動");
 
-        HMENU m_enc = ::CreatePopupMenu();
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEncUtf8, L"轉換為 UTF-8");
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEncUtf8Bom, L"轉換為 UTF-8-BOM");
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEncUtf16Le, L"轉換為 UTF-16 LE");
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEncUtf16Be, L"轉換為 UTF-16 BE");
-        ::AppendMenuW(m_enc, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEncBig5, L"轉換為 Big5 (繁體中文)");
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEncGbk, L"轉換為 GBK (簡體中文)");
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEncShiftJis, L"轉換為 Shift-JIS (日文)");
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEncWin1252, L"轉換為 Windows-1252");
-        ::AppendMenuW(m_enc, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEolCrlf, L"換行格式：Windows (CR LF)");
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEolLf, L"換行格式：Unix (LF)");
-        ::AppendMenuW(m_enc, MF_STRING, kCmdEolCr, L"換行格式：Macintosh (CR)");
-        ::AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_enc), L"編碼(&O)");
+        // 編碼(N)
+        HMENU n = menu_sub(bar, L"編碼(&N)");
+        menu_add(n, kCmdEncAnsi, L"ANSI");
+        menu_add(n, kCmdEncAsUtf8, L"UTF-8");
+        menu_add(n, kCmdEncAsUtf8Bom, L"UTF-8-BOM");
+        menu_add(n, kCmdEncAsUtf16Be, L"UTF-16 BE BOM");
+        menu_add(n, kCmdEncAsUtf16Le, L"UTF-16 LE BOM");
+        HMENU n_cs = menu_sub(n, L"字元集");
+        HMENU n_zh = menu_sub(n_cs, L"中文");
+        menu_add(n_zh, kCmdEncAsBig5, L"Big5 (繁體)");
+        menu_add(n_zh, kCmdEncAsGbk, L"GB2312 / GBK (簡體)");
+        HMENU n_ja = menu_sub(n_cs, L"日文");
+        menu_add(n_ja, kCmdEncAsShiftJis, L"Shift-JIS");
+        HMENU n_we = menu_sub(n_cs, L"西歐語系");
+        menu_add(n_we, kCmdEncAsWin1252, L"Windows-1252");
+        menu_sep(n);
+        menu_add(n, kCmdEncUtf8, L"轉換為 UTF-8");
+        menu_add(n, kCmdEncUtf8Bom, L"轉換為 UTF-8-BOM");
+        menu_add(n, kCmdEncUtf16Be, L"轉換為 UTF-16 BE BOM");
+        menu_add(n, kCmdEncUtf16Le, L"轉換為 UTF-16 LE BOM");
+        HMENU n_conv = menu_sub(n, L"轉換為其他字元集");
+        menu_add(n_conv, kCmdEncBig5, L"Big5 (繁體中文)");
+        menu_add(n_conv, kCmdEncGbk, L"GBK (簡體中文)");
+        menu_add(n_conv, kCmdEncShiftJis, L"Shift-JIS (日文)");
+        menu_add(n_conv, kCmdEncWin1252, L"Windows-1252");
 
-        HMENU m_view = ::CreatePopupMenu();
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewSideWorkspace, L"資料夾工作區側邊欄");
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewSideFunctions, L"函式清單側邊欄");
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewBottomPanel, L"搜尋結果面板");
-        ::AppendMenuW(m_view, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewSplit, L"分割檢視");
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewSwitchPane, L"切換左右檢視\tF8");
-        ::AppendMenuW(m_view, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewHex, L"十六進位模式(&H)\tAlt+H");
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewDark, L"深色主題 (One Dark)");
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewLineNumbers, L"顯示行號");
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewWordWrap, L"自動換行 (Word Wrap)");
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewTypewriter, L"打字機模式（游標置中）");
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewSpellCheck, L"拼字檢查 (英文)");
-        ::AppendMenuW(m_view, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewZoomIn, L"放大字體\tCtrl++");
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewZoomOut, L"縮小字體\tCtrl+-");
-        ::AppendMenuW(m_view, MF_STRING, kCmdViewZoomReset, L"重設縮放 (15px)\tCtrl+0");
-        ::AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_view), L"檢視(&V)");
+        // 語言(L)
+        lang_menu_ = menu_sub(bar, L"語言(&L)");
+        for (std::size_t i = 0; i < std::size(kLanguageTable); ++i) {
+            menu_add(lang_menu_, kCmdLangBase + static_cast<UINT>(i), kLanguageTable[i].label);
+            if (i == 0) {
+                menu_sep(lang_menu_);
+            }
+        }
 
-        HMENU m_tools = ::CreatePopupMenu();
-        ::AppendMenuW(m_tools, MF_STRING, kCmdToolsCompare, L"比較兩個檔案 (並排 Diff)");
-        ::AppendMenuW(m_tools, MF_STRING, kCmdToolsDiffNext, L"下一個差異\tF7");
-        ::AppendMenuW(m_tools, MF_STRING, kCmdToolsDiffPrev, L"上一個差異\tShift+F7");
-        ::AppendMenuW(m_tools, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_tools, MF_STRING, kCmdToolsAiAssistant,
-                      L"AI 文件助手 (OpenRouter)...\tCtrl+Shift+A");
-        ::AppendMenuW(m_tools, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_tools, MF_STRING, kCmdToolsWordCount, L"字數統計 (中日韓)");
-        ::AppendMenuW(m_tools, MF_STRING, kCmdToolsSymbols, L"函式清單彈窗");
-        ::AppendMenuW(m_tools, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m_tools, MF_STRING, kCmdToolsInstallShell, L"安裝檔案總管右鍵選單");
-        ::AppendMenuW(m_tools, MF_STRING, kCmdToolsUninstallShell, L"移除檔案總管右鍵選單");
-        ::AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_tools), L"工具(&T)");
+        // 設定(T)
+        HMENU t = menu_sub(bar, L"設定(&T)");
+        menu_add(t, kCmdSetPrefs, L"偏好設定(&P)...");
+        HMENU t_theme = menu_sub(t, L"佈景主題");
+        menu_add(t_theme, kCmdThemeNppDefault, L"Notepad++ 預設");
+        menu_add(t_theme, kCmdThemeNppDark, L"Notepad++ 深色");
+        menu_add(t_theme, kCmdThemeGithubLight, L"GitHub Light");
+        menu_add(t_theme, kCmdThemeOneDark, L"One Dark");
+        menu_add(t, kCmdViewDark, L"深色模式 (One Dark)");
+        menu_add(t, kCmdSetShortcuts, L"快捷鍵對應表(&S)...");
+        menu_sep(t);
+        menu_add(t, kCmdToolsInstallShell, L"安裝檔案總管右鍵選單");
+        menu_add(t, kCmdToolsUninstallShell, L"移除檔案總管右鍵選單");
 
-        HMENU m_help = ::CreatePopupMenu();
-        ::AppendMenuW(m_help, MF_STRING, kCmdHelpAbout, L"關於 NotEdit C++20...");
-        ::AppendMenuW(bar, MF_POPUP, reinterpret_cast<UINT_PTR>(m_help), L"說明(&H)");
+        // 工具(O)
+        HMENU o = menu_sub(bar, L"工具(&O)");
+        const struct {
+            const wchar_t* label;
+            UINT gen;
+        } hashes[] = {{L"MD5", kCmdHashMd5Gen},
+                      {L"SHA-1", kCmdHashSha1Gen},
+                      {L"SHA-256", kCmdHashSha256Gen},
+                      {L"SHA-512", kCmdHashSha512Gen}};
+        for (const auto& h : hashes) {
+            HMENU hm = menu_sub(o, h.label);
+            menu_add(hm, h.gen, L"產生...");
+            menu_add(hm, h.gen + 1, L"從檔案產生...");
+            menu_add(hm, h.gen + 2, L"將選取文字的雜湊值複製到剪貼簿");
+        }
+        menu_sep(o);
+        menu_add(o, kCmdToolsCompare, L"比較兩個檔案 (並排 Diff)");
+        menu_add(o, kCmdToolsDiffNext, L"下一個差異\tAlt+F7");
+        menu_add(o, kCmdToolsDiffPrev, L"上一個差異\tAlt+Shift+F7");
+        menu_sep(o);
+        menu_add(o, kCmdToolsAiAssistant, L"AI 文件助手 (OpenRouter)...\tCtrl+Shift+A");
+        menu_add(o, kCmdXfJsonPretty, L"JSON 格式化");
+        menu_add(o, kCmdXfJsonMinify, L"JSON 壓縮");
+        menu_add(o, kCmdXfXmlPretty, L"XML 格式化");
+        menu_add(o, kCmdToolsWordCount, L"字數統計 (中日韓)");
+        menu_add(o, kCmdToolsSymbols, L"函式清單彈窗");
+
+        // 巨集(M)
+        macro_menu_ = menu_sub(bar, L"巨集(&M)");
+        rebuild_macro_menu();
+
+        // 執行(R)
+        HMENU r = menu_sub(bar, L"執行(&R)");
+        menu_add(r, kCmdRunRun, L"執行(&R)...\tF5");
+        menu_sep(r);
+        menu_add(r, kCmdRunBrowser, L"在預設瀏覽器開啟");
+        menu_add(r, kCmdRunExplorer, L"在檔案總管開啟所在資料夾");
+
+        // 視窗(W)
+        window_menu_ = menu_sub(bar, L"視窗(&W)");
+        rebuild_window_menu();
+
+        // ？
+        HMENU q = menu_sub(bar, L"？");
+        menu_add(q, kCmdHelpCmdLine, L"命令列參數...");
+        menu_sep(q);
+        menu_add(q, kCmdHelpAbout, L"關於 NotEdit...\tF1");
 
         menu_bar_ = bar;
         return bar;
     }
 
-    void sync_menu_checks() {
-        if (menu_bar_ == nullptr || tabs_.empty()) {
+    static void clear_menu(HMENU m) {
+        while (::GetMenuItemCount(m) > 0) {
+            ::DeleteMenu(m, 0, MF_BYPOSITION);
+        }
+    }
+
+    void rebuild_recent_menu() {
+        if (recent_menu_ == nullptr) {
             return;
         }
-        const auto& tab = active_tab();
-        auto set_check = [&](UINT cmd, bool checked) {
-            ::CheckMenuItem(menu_bar_, cmd, MF_BYCOMMAND | (checked ? MF_CHECKED : MF_UNCHECKED));
-        };
-        set_check(kCmdViewHex, tab.hex_mode);
-        set_check(kCmdViewDark, settings_.dark_mode);
-        set_check(kCmdViewLineNumbers, settings_.show_line_numbers);
-        set_check(kCmdViewWordWrap, settings_.word_wrap);
-        set_check(kCmdViewTypewriter, settings_.typewriter_mode);
-        set_check(kCmdViewSpellCheck, spell_check_enabled_);
-        set_check(kCmdViewSideWorkspace, side_mode_ == SideMode::Workspace);
-        set_check(kCmdViewSideFunctions, side_mode_ == SideMode::Functions);
-        set_check(kCmdViewBottomPanel, show_bottom_panel_);
-        set_check(kCmdViewSplit, split_view_);
-        set_check(kCmdToolsCompare, diff_mode_);
-        set_check(kCmdSearchToggleRegex, use_regex_search_);
+        clear_menu(recent_menu_);
+        menu_add(recent_menu_, kCmdFileRestoreClosed, L"還原最近關閉的檔案\tCtrl+Shift+T");
+        menu_add(recent_menu_, kCmdFileOpenAllRecent, L"開啟所有最近的檔案");
+        menu_add(recent_menu_, kCmdFileClearRecent, L"清除清單");
+        if (!settings_.recent_files.empty()) {
+            menu_sep(recent_menu_);
+        }
+        for (std::size_t i = 0; i < settings_.recent_files.size() && i < kMaxRecentFiles; ++i) {
+            std::wstring label = L"&" + std::to_wstring((i + 1) % 10) + L": " +
+                                 to_wide(settings_.recent_files[i]);
+            menu_add(recent_menu_, kCmdRecentBase + static_cast<UINT>(i), label.c_str());
+        }
+    }
+
+    void rebuild_macro_menu() {
+        if (macro_menu_ == nullptr) {
+            return;
+        }
+        clear_menu(macro_menu_);
+        menu_add(macro_menu_, kCmdMacroRecord, L"開始錄製\tCtrl+Shift+R");
+        menu_add(macro_menu_, kCmdMacroStop, L"停止錄製\tCtrl+Shift+R");
+        menu_add(macro_menu_, kCmdMacroPlay, L"播放\tCtrl+Shift+P");
+        menu_add(macro_menu_, kCmdMacroSave, L"儲存目前錄製的巨集...");
+        menu_add(macro_menu_, kCmdMacroRunMulti, L"多次執行巨集...");
+        if (!settings_.macros.empty()) {
+            menu_sep(macro_menu_);
+        }
+        for (std::size_t i = 0; i < settings_.macros.size() && i < kMaxMacros; ++i) {
+            const std::string& entry = settings_.macros[i];
+            const std::wstring name = to_wide(entry.substr(0, entry.find('\t')));
+            menu_add(macro_menu_, kCmdMacroBase + static_cast<UINT>(i), name.c_str());
+        }
+    }
+
+    void rebuild_window_menu() {
+        if (window_menu_ == nullptr) {
+            return;
+        }
+        clear_menu(window_menu_);
+        HMENU sort = menu_sub(window_menu_, L"排序");
+        menu_add(sort, kCmdWinSortName, L"依名稱遞增");
+        menu_add(sort, kCmdWinSortPath, L"依路徑遞增");
+        menu_add(sort, kCmdWinSortType, L"依類型遞增");
+        menu_add(window_menu_, kCmdWinWindows, L"視窗(&W)...");
+        if (!tabs_.empty()) {
+            menu_sep(window_menu_);
+        }
+        for (std::size_t i = 0; i < tabs_.size() && i < kMaxWindowMenuDocs; ++i) {
+            std::wstring label = (i < 9 ? (L"&" + std::to_wstring(i + 1) + L": ") : L"   ") +
+                                 (tabs_[i].path.empty() ? tabs_[i].tab_title()
+                                                        : tabs_[i].path.wstring());
+            menu_add(window_menu_, kCmdWinDocBase + static_cast<UINT>(i), label.c_str());
+        }
+    }
+
+    /// Commands that exist in the menu but are implemented by another module in pass 2.
+    static bool is_pass2_stub(UINT id) noexcept {
+        switch (id) {
+        case kCmdEditStyle1:
+        case kCmdEditStyle2:
+        case kCmdEditStyle3:
+        case kCmdEditStyle4:
+        case kCmdEditStyle5:
+        case kCmdEditClearStyles:
+        case kCmdEditUpper:
+        case kCmdEditLower:
+        case kCmdEditProperCase:
+        case kCmdEditSentenceCase:
+        case kCmdEditInvertCase:
+        case kCmdEditRandomCase:
+        case kCmdEditBlockComment:
+        case kCmdEditBlockUncomment:
+        case kCmdEditAutoComplete:
+        case kCmdEditColumnEditor:
+        case kCmdEditColumnModeHelp:
+        case kCmdEditMoveLineUp:
+        case kCmdEditMoveLineDown:
+        case kCmdEditSplitLines:
+        case kCmdEditBlankAbove:
+        case kCmdEditBlankBelow:
+        case kCmdEditIndent:
+        case kCmdEditOutdent:
+        case kCmdEditHideLines:
+        case kCmdEditSortCiAsc:
+        case kCmdEditSortLenAsc:
+        case kCmdSearchMark:
+        case kCmdSearchMarkAll:
+        case kCmdSearchCount:
+        case kCmdViewSummary:
+        case kCmdViewShowWs:
+        case kCmdViewShowEol:
+        case kCmdViewShowAll:
+        case kCmdViewShowIndent:
+        case kCmdViewShowWrapSym:
+        case kCmdViewFoldAll:
+        case kCmdViewUnfoldAll:
+        case kCmdViewFoldCurrent:
+        case kCmdViewUnfoldCurrent:
+        case kCmdViewDocMap:
+        case kCmdHashMd5Gen:
+        case kCmdHashMd5File:
+        case kCmdHashMd5Copy:
+        case kCmdHashSha1Gen:
+        case kCmdHashSha1File:
+        case kCmdHashSha1Copy:
+        case kCmdHashSha256Gen:
+        case kCmdHashSha256File:
+        case kCmdHashSha256Copy:
+        case kCmdHashSha512Gen:
+        case kCmdHashSha512File:
+        case kCmdHashSha512Copy:
+        case kCmdWinWindows:
+        case kCmdSetPrefs:
+        case kCmdSetShortcuts:
+        case kCmdThemeNppDefault:
+        case kCmdThemeNppDark:
+        case kCmdThemeGithubLight:
+        case kCmdThemeOneDark:
+        case kCmdEncAnsi: // file_io has no ANSI (system code page) codec yet
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    /// Central enable logic shared by menus, context menus and the toolbar.
+    bool is_cmd_enabled(UINT id) const {
+        if (is_pass2_stub(id)) {
+            return false;
+        }
+        if (tabs_.empty()) {
+            return true;
+        }
+        const DocumentTab& tab = tabs_[tab_index_for_pane(active_pane_)];
+        const bool text = !tab.hex_mode;
+        const bool editable = text && !tab.read_only;
+        const bool has_path = !tab.path.empty();
+        const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
+        const bool has_sel = !sel.is_empty();
+        const std::size_t idx = tab_index_for_pane(active_pane_);
+        switch (id) {
+        case kCmdEditUndo:
+            return tab.hex_mode ? (tab.hex_buf.has_value() && tab.hex_buf->can_undo())
+                                : (!tab.read_only && tab.buffer.can_undo());
+        case kCmdEditRedo:
+            return tab.hex_mode ? (tab.hex_buf.has_value() && tab.hex_buf->can_redo())
+                                : (!tab.read_only && tab.buffer.can_redo());
+        case kCmdEditCut:
+        case kCmdEditDelete:
+            return editable && has_sel;
+        case kCmdEditCopy:
+            return text && has_sel;
+        case kCmdEditPaste:
+            return editable && ::IsClipboardFormatAvailable(CF_UNICODETEXT) != 0;
+        case kCmdFileSave:
+            return tab.is_dirty() || !has_path;
+        case kCmdFileSaveAll:
+            return std::any_of(tabs_.begin(), tabs_.end(),
+                               [](const DocumentTab& t) { return t.is_dirty(); });
+        case kCmdFileReload:
+        case kCmdFileRename:
+        case kCmdFileRecycle:
+        case kCmdFileOpenFolder:
+        case kCmdFileOpenCmd:
+        case kCmdFileCopyPath:
+        case kCmdFileCopyName:
+        case kCmdFileCopyDir:
+        case kCmdRunBrowser:
+        case kCmdRunExplorer:
+            return has_path;
+        case kCmdEditClearReadOnlyAttr: {
+            if (!has_path) {
+                return false;
+            }
+            const DWORD attrs = ::GetFileAttributesW(tab.path.c_str());
+            return attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY) != 0;
+        }
+        case kCmdFileCloseOthers:
+            return tabs_.size() > 1;
+        case kCmdFileCloseLeft:
+            return idx > 0;
+        case kCmdFileCloseRight:
+            return idx + 1 < tabs_.size();
+        case kCmdFileRestoreClosed:
+            return !closed_paths_.empty();
+        case kCmdFileOpenAllRecent:
+        case kCmdFileClearRecent:
+            return !settings_.recent_files.empty();
+        case kCmdViewSwitchPane:
+        case kCmdViewSyncV:
+        case kCmdViewSyncH:
+            return split_view_;
+        case kCmdViewMoveOther:
+        case kCmdViewCloneOther:
+            return true;
+        case kCmdToolsDiffNext:
+        case kCmdToolsDiffPrev:
+            return diff_mode_;
+        case kCmdSearchUndoRif:
+            return !last_rif_backups_.empty();
+        case kCmdMacroRecord:
+            return !macro_recording_;
+        case kCmdMacroStop:
+            return macro_recording_;
+        case kCmdMacroPlay:
+        case kCmdMacroSave:
+        case kCmdMacroRunMulti:
+            return !macro_recording_ && !macro_current_.empty();
+        case kCmdEditDupLine:
+        case kCmdEditDelLine:
+        case kCmdEditJoinLines:
+        case kCmdEditToggleComment:
+        case kCmdEditInsertDateShort:
+        case kCmdEditInsertDateLong:
+        case kCmdEditTrimBoth:
+        case kCmdBookmarkCut:
+        case kCmdBookmarkPasteReplace:
+        case kCmdBookmarkDelete:
+        case kCmdBookmarkDelUnmarked:
+        case kCmdXfSortNatural:
+        case kCmdXfSortAsc:
+        case kCmdXfSortDesc:
+        case kCmdXfReverse:
+        case kCmdXfUnique:
+        case kCmdXfDelEmpty:
+        case kCmdXfTrimLead:
+        case kCmdXfTrimTrail:
+        case kCmdXfFullwidth:
+        case kCmdXfHalfwidth:
+        case kCmdXfTabToSpace:
+        case kCmdXfSpaceToTab:
+        case kCmdXfJsonPretty:
+        case kCmdXfJsonMinify:
+        case kCmdXfXmlPretty:
+        case kCmdXfS2T:
+        case kCmdXfT2S:
+        case kCmdToolsAiAssistant:
+            return editable;
+        case kCmdEditSelectAll:
+        case kCmdEditBeginEndSelect:
+        case kCmdSearchGotoLine:
+        case kCmdSearchGotoBracket:
+        case kCmdSearchSelectBrackets:
+        case kCmdEditOpenFileAtCaret:
+        case kCmdEditSearchWeb:
+        case kCmdSearchSelFindNext:
+        case kCmdSearchSelFindPrev:
+            return text;
+        case kCmdEncAsUtf8:
+        case kCmdEncAsUtf8Bom:
+        case kCmdEncAsUtf16Be:
+        case kCmdEncAsUtf16Le:
+        case kCmdEncAsBig5:
+        case kCmdEncAsGbk:
+        case kCmdEncAsShiftJis:
+        case kCmdEncAsWin1252:
+            return text && has_path;
+        default:
+            return true;
+        }
+    }
+
+    /// 0 = unchecked, 1 = check mark, 2 = radio bullet.
+    int cmd_check_state(UINT id) const {
+        if (tabs_.empty()) {
+            return 0;
+        }
+        const DocumentTab& tab = tabs_[tab_index_for_pane(active_pane_)];
+        const auto radio = [](bool on) { return on ? 2 : 0; };
+        const auto check = [](bool on) { return on ? 1 : 0; };
+        if (id >= kCmdLangBase && id < kCmdLangBase + std::size(kLanguageTable)) {
+            return radio(tab.language == kLanguageTable[id - kCmdLangBase].key);
+        }
+        if (id >= kCmdWinDocBase && id < kCmdWinDocBase + kMaxWindowMenuDocs) {
+            return radio(id - kCmdWinDocBase == tab_index_for_pane(active_pane_));
+        }
+        using file_io::Encoding;
+        switch (id) {
+        case kCmdEncAsUtf8:
+            return radio(tab.encoding == Encoding::Utf8);
+        case kCmdEncAsUtf8Bom:
+            return radio(tab.encoding == Encoding::Utf8Bom);
+        case kCmdEncAsUtf16Be:
+            return radio(tab.encoding == Encoding::Utf16Be);
+        case kCmdEncAsUtf16Le:
+            return radio(tab.encoding == Encoding::Utf16Le);
+        case kCmdEncAsBig5:
+            return radio(tab.encoding == Encoding::Big5);
+        case kCmdEncAsGbk:
+            return radio(tab.encoding == Encoding::Gbk);
+        case kCmdEncAsShiftJis:
+            return radio(tab.encoding == Encoding::ShiftJis);
+        case kCmdEncAsWin1252:
+            return radio(tab.encoding == Encoding::Windows1252);
+        case kCmdEolCrlf:
+            return radio(tab.eol == file_io::Eol::Crlf);
+        case kCmdEolLf:
+            return radio(tab.eol == file_io::Eol::Lf);
+        case kCmdEolCr:
+            return radio(tab.eol == file_io::Eol::Cr);
+        case kCmdViewHex:
+            return check(tab.hex_mode);
+        case kCmdViewDark:
+            return check(settings_.dark_mode);
+        case kCmdViewLineNumbers:
+            return check(settings_.show_line_numbers);
+        case kCmdViewWordWrap:
+            return check(settings_.word_wrap);
+        case kCmdViewTypewriter:
+            return check(settings_.typewriter_mode);
+        case kCmdViewSpellCheck:
+            return check(spell_check_enabled_);
+        case kCmdViewSideWorkspace:
+            return check(side_mode_ == SideMode::Workspace);
+        case kCmdViewSideFunctions:
+            return check(side_mode_ == SideMode::Functions);
+        case kCmdViewDocList:
+            return check(side_mode_ == SideMode::DocList);
+        case kCmdViewBottomPanel:
+        case kCmdSearchResults:
+            return check(show_bottom_panel_);
+        case kCmdViewSplit:
+            return check(split_view_);
+        case kCmdToolsCompare:
+            return check(diff_mode_);
+        case kCmdSearchToggleRegex:
+            return check(use_regex_search_);
+        case kCmdSearchIncremental:
+            return check(inc_bar_ != nullptr && ::IsWindowVisible(inc_bar_) != 0);
+        case kCmdEditToggleReadOnly:
+            return check(tab.read_only);
+        case kCmdEditBeginEndSelect:
+            return check(begin_select_anchor_.has_value());
+        case kCmdViewAlwaysOnTop:
+            return check(settings_.always_on_top);
+        case kCmdViewFullScreen:
+            return check(full_screen_);
+        case kCmdViewPostIt:
+            return check(post_it_);
+        case kCmdViewSyncV:
+            return check(sync_v_);
+        case kCmdViewSyncH:
+            return check(sync_h_);
+        case kCmdViewToolbar:
+            return check(settings_.toolbar_visible);
+        case kCmdViewToolbarLarge:
+            return check(settings_.toolbar_large);
+        default:
+            return 0;
+        }
+    }
+
+    /// Applies enable/check/radio state to every command item of a popup (WM_INITMENUPOPUP).
+    void apply_menu_state(HMENU m) const {
+        const int count = ::GetMenuItemCount(m);
+        for (int i = 0; i < count; ++i) {
+            MENUITEMINFOW mii{};
+            mii.cbSize = sizeof(mii);
+            mii.fMask = MIIM_ID | MIIM_FTYPE | MIIM_SUBMENU | MIIM_STATE;
+            if (::GetMenuItemInfoW(m, static_cast<UINT>(i), TRUE, &mii) == 0) {
+                continue;
+            }
+            if (mii.hSubMenu != nullptr || (mii.fType & MFT_SEPARATOR) != 0 || mii.wID == 0) {
+                continue;
+            }
+            const UINT id = mii.wID;
+            const int chk = cmd_check_state(id);
+            MENUITEMINFOW upd{};
+            upd.cbSize = sizeof(upd);
+            upd.fMask = MIIM_STATE | MIIM_FTYPE;
+            upd.fType = (mii.fType & ~static_cast<UINT>(MFT_RADIOCHECK)) |
+                        (chk == 2 ? static_cast<UINT>(MFT_RADIOCHECK) : 0U);
+            upd.fState = (is_cmd_enabled(id) ? MFS_ENABLED : MFS_GRAYED) |
+                         (chk != 0 ? MFS_CHECKED : MFS_UNCHECKED) |
+                         (mii.fState & MFS_DEFAULT);
+            ::SetMenuItemInfoW(m, static_cast<UINT>(i), TRUE, &upd);
+        }
+    }
+
+    void sync_menu_checks() {
+        // Menu state is applied lazily in WM_INITMENUPOPUP; nothing to push eagerly.
     }
 
     HACCEL build_accelerators() {
         ACCEL acc[] = {
+            // 檔案
             {FCONTROL | FVIRTKEY, 'N', kCmdFileNew},
             {FCONTROL | FVIRTKEY, 'O', kCmdFileOpen},
             {FCONTROL | FVIRTKEY, 'S', kCmdFileSave},
-            {FCONTROL | FSHIFT | FVIRTKEY, 'S', kCmdFileSaveAs},
+            {FCONTROL | FALT | FVIRTKEY, 'S', kCmdFileSaveAs},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'S', kCmdFileSaveAll},
             {FCONTROL | FVIRTKEY, 'W', kCmdFileCloseTab},
+            {FCONTROL | FVIRTKEY, VK_F4, kCmdFileCloseTab},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'W', kCmdFileCloseAll},
+            {FCONTROL | FVIRTKEY, 'P', kCmdFilePrint},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'T', kCmdFileRestoreClosed},
+            // 編輯
             {FCONTROL | FVIRTKEY, 'Z', kCmdEditUndo},
             {FCONTROL | FVIRTKEY, 'Y', kCmdEditRedo},
             {FCONTROL | FVIRTKEY, 'X', kCmdEditCut},
@@ -1364,23 +2353,58 @@ class MainWindow {
             {FCONTROL | FVIRTKEY, 'V', kCmdEditPaste},
             {FCONTROL | FVIRTKEY, 'A', kCmdEditSelectAll},
             {FCONTROL | FVIRTKEY, 'D', kCmdEditDupLine},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'L', kCmdEditDelLine},
+            {FCONTROL | FVIRTKEY, 'J', kCmdEditJoinLines},
             {FCONTROL | FVIRTKEY, 'Q', kCmdEditToggleComment},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'Q', kCmdEditBlockComment},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'U', kCmdEditUpper},
+            {FCONTROL | FVIRTKEY, 'U', kCmdEditLower},
+            {FCONTROL | FVIRTKEY, 'I', kCmdEditSplitLines},
+            {FALT | FVIRTKEY, 'C', kCmdEditColumnEditor},
+            // 搜尋
             {FCONTROL | FVIRTKEY, 'F', kCmdSearchFind},
             {FCONTROL | FSHIFT | FVIRTKEY, 'F', kCmdSearchFindInFiles},
-            {FCONTROL | FSHIFT | FVIRTKEY, 'A', kCmdToolsAiAssistant},
             {FCONTROL | FVIRTKEY, 'H', kCmdSearchReplace},
+            {FVIRTKEY, VK_F3, kCmdSearchFindNext},
+            {FSHIFT | FVIRTKEY, VK_F3, kCmdSearchFindPrev},
+            {FCONTROL | FVIRTKEY, VK_F3, kCmdSearchSelFindNext},
+            {FCONTROL | FSHIFT | FVIRTKEY, VK_F3, kCmdSearchSelFindPrev},
+            {FCONTROL | FALT | FVIRTKEY, 'I', kCmdSearchIncremental},
+            {FVIRTKEY, VK_F7, kCmdSearchResults},
             {FCONTROL | FVIRTKEY, 'G', kCmdSearchGotoLine},
             {FCONTROL | FVIRTKEY, 'B', kCmdSearchGotoBracket},
-            {FVIRTKEY, VK_F3, kCmdSearchFindNext},
+            {FCONTROL | FALT | FVIRTKEY, 'B', kCmdSearchSelectBrackets},
             {FCONTROL | FVIRTKEY, VK_F2, kCmdBookmarkToggle},
             {FVIRTKEY, VK_F2, kCmdBookmarkNext},
-            {FVIRTKEY, VK_F7, kCmdToolsDiffNext},
-            {FSHIFT | FVIRTKEY, VK_F7, kCmdToolsDiffPrev},
+            {FSHIFT | FVIRTKEY, VK_F2, kCmdBookmarkPrev},
+            // 檢視
+            {FVIRTKEY, VK_F11, kCmdViewFullScreen},
+            {FVIRTKEY, VK_F12, kCmdViewPostIt},
             {FVIRTKEY, VK_F8, kCmdViewSwitchPane},
-            {FALT | FVIRTKEY, 'H', kCmdViewHex},
+            {FALT | FVIRTKEY, '0', kCmdViewFoldAll},
+            {FALT | FSHIFT | FVIRTKEY, '0', kCmdViewUnfoldAll},
+            {FCONTROL | FALT | FVIRTKEY, 'F', kCmdViewFoldCurrent},
+            {FCONTROL | FALT | FSHIFT | FVIRTKEY, 'F', kCmdViewUnfoldCurrent},
+            {FALT | FVIRTKEY, 'H', kCmdEditHideLines},
+            {FCONTROL | FALT | FVIRTKEY, 'H', kCmdViewHex},
             {FCONTROL | FVIRTKEY, VK_OEM_PLUS, kCmdViewZoomIn},
+            {FCONTROL | FVIRTKEY, VK_ADD, kCmdViewZoomIn},
             {FCONTROL | FVIRTKEY, VK_OEM_MINUS, kCmdViewZoomOut},
+            {FCONTROL | FVIRTKEY, VK_SUBTRACT, kCmdViewZoomOut},
             {FCONTROL | FVIRTKEY, '0', kCmdViewZoomReset},
+            {FCONTROL | FVIRTKEY, VK_DIVIDE, kCmdViewZoomReset},
+            // 工具 / 巨集 / 執行 / 視窗 / ？
+            {FALT | FVIRTKEY, VK_F7, kCmdToolsDiffNext},
+            {FALT | FSHIFT | FVIRTKEY, VK_F7, kCmdToolsDiffPrev},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'A', kCmdToolsAiAssistant},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'R', kCmdMacroRecord},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'P', kCmdMacroPlay},
+            {FVIRTKEY, VK_F5, kCmdRunRun},
+            {FCONTROL | FVIRTKEY, VK_TAB, kCmdNextDoc},
+            {FCONTROL | FSHIFT | FVIRTKEY, VK_TAB, kCmdPrevDoc},
+            {FCONTROL | FVIRTKEY, VK_NEXT, kCmdNextDoc},
+            {FCONTROL | FVIRTKEY, VK_PRIOR, kCmdPrevDoc},
+            {FVIRTKEY, VK_F1, kCmdHelpAbout},
         };
         return ::CreateAcceleratorTableW(acc, static_cast<int>(std::size(acc)));
     }
@@ -1477,6 +2501,15 @@ class MainWindow {
                 ::SendMessageW(side_hwnd_, LB_ADDSTRING, 0,
                                reinterpret_cast<LPARAM>(label.c_str()));
             }
+        } else if (side_mode_ == SideMode::DocList) {
+            for (const auto& t : tabs_) {
+                const std::wstring label = (t.is_dirty() ? L"* " : L"   ") + t.tab_title();
+                ::SendMessageW(side_hwnd_, LB_ADDSTRING, 0,
+                               reinterpret_cast<LPARAM>(label.c_str()));
+            }
+            if (!tabs_.empty()) {
+                ::SendMessageW(side_hwnd_, LB_SETCURSEL, active_index(), 0);
+            }
         }
     }
 
@@ -1487,20 +2520,67 @@ class MainWindow {
         RECT rc{};
         ::GetClientRect(hwnd_, &rc);
         const int w = rc.right;
-        const int p5 = dpi_scale(88);
-        const int p4 = dpi_scale(112);
-        const int p3 = dpi_scale(132);
-        const int p2 = dpi_scale(150);
+        // Notepad++ layout: type | length/lines | Ln/Col/Pos | EOL | encoding | INS
+        const int p5 = dpi_scale(40);
+        const int p4 = dpi_scale(110);
+        const int p3 = dpi_scale(115);
+        const int p2 = dpi_scale(290);
         const int p1 = dpi_scale(200);
-        int parts[6] = {
-            std::max(dpi_scale(100), w - p1 - p2 - p3 - p4 - p5),
-            std::max(dpi_scale(180), w - p2 - p3 - p4 - p5),
-            std::max(dpi_scale(260), w - p3 - p4 - p5),
-            std::max(dpi_scale(340), w - p4 - p5),
-            std::max(dpi_scale(420), w - p5),
-            -1,
-        };
+        // Fixed-width fields are anchored to the right; the type field takes what is left.
+        int parts[6]{};
+        parts[5] = -1;
+        parts[4] = w - p5;
+        parts[3] = parts[4] - p4;
+        parts[2] = parts[3] - p3;
+        parts[1] = parts[2] - p2;
+        parts[0] = parts[1] - p1;
+        const int min0 = dpi_scale(70);
+        if (parts[0] < min0) {
+            const int shift = min0 - parts[0];
+            for (int i = 0; i < 5; ++i) {
+                parts[i] += shift;
+            }
+        }
         ::SendMessageW(status_hwnd_, SB_SETPARTS, 6, reinterpret_cast<LPARAM>(parts));
+    }
+
+    static std::wstring document_type_description(std::string_view lang) {
+        if (lang == "plain") {
+            return L"一般文字檔";
+        }
+        if (lang == "markdown") {
+            return L"Markdown 檔案";
+        }
+        if (lang == "json") {
+            return L"JSON 檔案";
+        }
+        if (lang == "xml") {
+            return L"XML / HTML 檔案";
+        }
+        if (lang == "yaml" || lang == "toml") {
+            return language_display_name(lang) + L" 設定檔";
+        }
+        return language_display_name(lang) + L" 原始碼檔案";
+    }
+
+    static std::wstring with_thousands(std::size_t n) {
+        std::wstring s = std::to_wstring(n);
+        for (int i = static_cast<int>(s.size()) - 3; i > 0; i -= 3) {
+            s.insert(static_cast<std::size_t>(i), 1, L',');
+        }
+        return s;
+    }
+
+    static std::wstring eol_status_label(file_io::Eol eol) {
+        switch (eol) {
+        case file_io::Eol::Crlf:
+            return L"Windows (CR LF)";
+        case file_io::Eol::Lf:
+            return L"Unix (LF)";
+        case file_io::Eol::Cr:
+            return L"Macintosh (CR)";
+        }
+        return L"";
     }
 
     void update_status_bar() {
@@ -1508,34 +2588,46 @@ class MainWindow {
             return;
         }
         const auto& tab = active_tab();
-        std::wstring s0 = L" " + language_display_name(tab.language);
+        std::wstring s0 = document_type_description(tab.language);
         if (diff_mode_) {
             s0 += L" | Diff: +" + std::to_wstring(diff_added_) + L" -" +
                   std::to_wstring(diff_deleted_) + L" ~" + std::to_wstring(diff_changed_);
         }
+        if (macro_recording_) {
+            s0 += L" | ● 錄製巨集中";
+        }
         std::wstring s1;
         std::wstring s2;
         if (tab.hex_mode && tab.hex_buf.has_value()) {
-            s1 = L" 位元組: " + std::to_wstring(tab.hex_buf->size());
+            s1 = L"length : " + with_thousands(static_cast<std::size_t>(tab.hex_buf->size()));
             std::ostringstream oss;
-            oss << " Offset: 0x" << std::uppercase << std::hex << tab.hex_pos
-                << (tab.hex_ascii_pane ? " [ASCII]" : " [HEX]");
+            oss << "Offset : 0x" << std::uppercase << std::hex << tab.hex_pos
+                << (tab.hex_ascii_pane ? "    [ASCII]" : "    [HEX]");
             s2 = to_wide(oss.str());
         } else {
             const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
             const std::size_t line = tab.buffer.char_to_line(sel.head);
             const std::size_t col = sel.head - tab.buffer.line_to_char(line);
-            s1 = L" 行數: " + std::to_wstring(tab.buffer.line_count()) + L"   字元: " +
-                 std::to_wstring(tab.buffer.char_length());
-            s2 = L" Ln " + std::to_wstring(line + 1) + L", Col " + std::to_wstring(col + 1);
+            s1 = L"length : " + with_thousands(tab.buffer.char_length()) + L"    lines : " +
+                 with_thousands(tab.buffer.line_count());
+            s2 = L"Ln : " + with_thousands(line + 1) + L"    Col : " + std::to_wstring(col + 1) +
+                 L"    Pos : " + with_thousands(sel.head + 1);
+            if (!sel.is_empty()) {
+                const std::size_t l0 = tab.buffer.char_to_line(sel.start());
+                const std::size_t l1 = tab.buffer.char_to_line(sel.end());
+                s2 += L"    Sel : " + with_thousands(sel.end() - sel.start()) + L" | " +
+                      with_thousands(l1 - l0 + 1);
+            }
             if (split_view_) {
-                s2 += (active_pane_ == 0 ? L" [左]" : L" [右]");
+                s2 += (active_pane_ == 0 ? L"  [左]" : L"  [右]");
             }
         }
-        const std::wstring s3 = L" " + to_wide(file_io::eol_label(tab.eol));
-        const std::wstring s4 = L" " + to_wide(file_io::encoding_label(tab.encoding));
-        const std::wstring s5 = tab.hex_mode ? (overwrite_mode_ ? L" HEX OVR" : L" HEX INS")
-                                             : (overwrite_mode_ ? L" OVR" : L" INS");
+        const std::wstring s3 = eol_status_label(tab.eol);
+        std::wstring s4 = to_wide(file_io::encoding_label(tab.encoding));
+        if (tab.read_only) {
+            s4 += L" [唯讀]";
+        }
+        const std::wstring s5 = overwrite_mode_ ? L"OVR" : L"INS";
 
         ::SendMessageW(status_hwnd_, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(s0.c_str()));
         ::SendMessageW(status_hwnd_, SB_SETTEXTW, 1, reinterpret_cast<LPARAM>(s1.c_str()));
@@ -1663,17 +2755,22 @@ class MainWindow {
         }
     }
 
+    bool toolbar_shown() const noexcept {
+        return toolbar_hwnd_ != nullptr && settings_.toolbar_visible && !post_it_ && !full_screen_;
+    }
+
     int toolbar_height() const noexcept {
-        return (toolbar_hwnd_ != nullptr) ? dpi_scale(38) : 0;
+        return toolbar_shown() ? dpi_scale(settings_.toolbar_large ? 46 : 38) : 0;
     }
 
     RECT toolbar_item_rect(int target_idx) const noexcept {
-        const int bar_h = dpi_scale(38);
-        const int btn_w = dpi_scale(30);
-        const int btn_h = dpi_scale(28);
+        const bool large = settings_.toolbar_large;
+        const int bar_h = dpi_scale(large ? 46 : 38);
+        const int btn_w = dpi_scale(large ? 34 : 24);
+        const int btn_h = dpi_scale(large ? 36 : 28);
         const int btn_y = (bar_h - btn_h) / 2;
-        const int gap = dpi_scale(2);
-        const int sep_w = dpi_scale(9);
+        const int gap = dpi_scale(1);
+        const int sep_w = dpi_scale(7);
         int x = dpi_scale(8);
         const int count = static_cast<int>(std::size(kToolbarItems));
         for (int i = 0; i < count; ++i) {
@@ -1734,6 +2831,12 @@ class MainWindow {
             return settings_.word_wrap;
         case kCmdToolsCompare:
             return diff_mode_;
+        case kCmdMacroRecord:
+            return macro_recording_;
+        case kCmdViewSyncV:
+            return sync_v_;
+        case kCmdViewSyncH:
+            return sync_h_;
         default:
             return false;
         }
@@ -1826,7 +2929,9 @@ class MainWindow {
             ::SelectObject(mem_dc, old_pen);
         }
 
-        const int icon_sz = dpi_scale(18);
+        const int icon_sz = dpi_scale(settings_.toolbar_large ? 24 : 16);
+        const std::optional<COLORREF> disabled_tint =
+            dark ? RGB(0x5C, 0x63, 0x70) : RGB(0xB4, 0xBA, 0xC2);
         const int corner = std::max(4, dpi_scale(6));
         const int count = static_cast<int>(std::size(kToolbarItems));
         for (int i = 0; i < count; ++i) {
@@ -1845,7 +2950,8 @@ class MainWindow {
                 continue;
             }
 
-            const bool hovered = (toolbar_hover_idx_ == i);
+            const bool enabled = tabs_.empty() || is_cmd_enabled(item.cmd);
+            const bool hovered = enabled && (toolbar_hover_idx_ == i);
             const bool pressed = (toolbar_press_idx_ == i && hovered);
             const bool active = is_toolbar_item_active(item);
             if (pressed || active || hovered) {
@@ -1865,7 +2971,8 @@ class MainWindow {
             const int iy = item_rc.top + ((item_rc.bottom - item_rc.top) - icon_sz) / 2 +
                            (pressed ? 1 : 0);
             const RECT icon_rc{ix, iy, ix + icon_sz, iy + icon_sz};
-            icon_registry_.draw(mem_dc, toolbar_icon_for_item(item), icon_rc, icon_tint);
+            icon_registry_.draw(mem_dc, toolbar_icon_for_item(item), icon_rc,
+                                enabled ? icon_tint : disabled_tint);
         }
 
         ::BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
@@ -1881,21 +2988,21 @@ class MainWindow {
     }
 
     void sync_tabs_ui() {
-        TabCtrl_DeleteAllItems(tab_hwnd_);
-        for (std::size_t i = 0; i < tabs_.size(); ++i) {
-            std::wstring title = tabs_[i].tab_title();
-            TCITEMW item{};
-            item.mask = TCIF_TEXT;
-            item.pszText = title.data();
-            TabCtrl_InsertItem(tab_hwnd_, static_cast<int>(i), &item);
+        if (tabs_.empty()) {
+            return;
         }
-        TabCtrl_SetCurSel(tab_hwnd_, static_cast<int>(tab_index_for_pane(active_pane_)));
-        const std::wstring win_title = active_tab().tab_title() + L" — NotEdit C++20";
+        if (tab_hwnd_ != nullptr) {
+            ::InvalidateRect(tab_hwnd_, nullptr, FALSE);
+        }
+        const auto& at = active_tab();
+        const std::wstring win_title = (at.is_dirty() ? L"*" : L"") +
+                                       (at.path.empty() ? at.tab_title() : at.path.wstring()) +
+                                       L" - NotEdit";
         ::SetWindowTextW(hwnd_, win_title.c_str());
         if (diff_mode_) {
             recompute_diff();
         }
-        if (side_mode_ == SideMode::Functions) {
+        if (side_mode_ == SideMode::Functions || side_mode_ == SideMode::DocList) {
             refresh_sidebar();
         }
         sync_menu_checks();
@@ -1910,23 +3017,31 @@ class MainWindow {
         ::GetClientRect(hwnd_, &rc);
         ::SendMessageW(status_hwnd_, WM_SIZE, 0, 0);
         update_status_bar_parts();
+        update_status_bar();
 
         RECT sb_rc{};
         ::GetWindowRect(status_hwnd_, &sb_rc);
-        const int sb_h = sb_rc.bottom - sb_rc.top;
+        ::ShowWindow(status_hwnd_, post_it_ ? SW_HIDE : SW_SHOW);
+        const int sb_h = post_it_ ? 0 : (sb_rc.bottom - sb_rc.top);
         const int toolbar_h = toolbar_height();
-        const int tab_h = dpi_scale(30);
+        const int tab_h = post_it_ ? 0 : dpi_scale(30);
+        const int inc_h = inc_bar_height();
         const int content_top = toolbar_h + tab_h;
         const int side_w = (side_mode_ != SideMode::None) ? dpi_scale(240) : 0;
         const int bot_h = show_bottom_panel_ ? dpi_scale(170) : 0;
-        const int total_h = std::max(0, static_cast<int>(rc.bottom) - content_top - sb_h);
+        const int total_h = std::max(0, static_cast<int>(rc.bottom) - content_top - sb_h - inc_h);
         const int editor_h = std::max(0, total_h - bot_h);
         const int editor_w = std::max(0, static_cast<int>(rc.right) - side_w);
 
         if (toolbar_hwnd_ != nullptr) {
+            ::ShowWindow(toolbar_hwnd_, toolbar_h > 0 ? SW_SHOW : SW_HIDE);
             ::MoveWindow(toolbar_hwnd_, 0, 0, rc.right, toolbar_h, TRUE);
         }
+        ::ShowWindow(tab_hwnd_, tab_h > 0 ? SW_SHOW : SW_HIDE);
         ::MoveWindow(tab_hwnd_, 0, toolbar_h, rc.right, tab_h, TRUE);
+        if (inc_h > 0) {
+            layout_incremental_bar(0, content_top + total_h, rc.right);
+        }
 
         if (side_w > 0) {
             ::ShowWindow(side_hwnd_, SW_SHOW);
@@ -1960,7 +3075,8 @@ class MainWindow {
 
     void add_new_tab() {
         tabs_.emplace_back();
-        active_idx_ = tabs_.size() - 1;
+        tabs_.back().untitled_no = ++untitled_counter_;
+        activate_tab(tabs_.size() - 1);
         sync_tabs_ui();
     }
 
@@ -1980,6 +3096,12 @@ class MainWindow {
             const auto loaded = file_io::load_document(path);
             DocumentTab tab;
             tab.path = path;
+            tab.disk_time = query_disk_time(path);
+            if (const DWORD attrs = ::GetFileAttributesW(path.c_str());
+                attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_READONLY) != 0) {
+                tab.read_only = true;
+            }
+            add_recent(path);
             tab.encoding = loaded.encoding;
             tab.eol = loaded.eol;
             tab.language = highlight::detect_language(path.filename().string());
@@ -2319,11 +3441,6 @@ class MainWindow {
     void show_editor_context_menu(POINT screen_pt) {
         const auto& tab = active_tab();
         const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
-        const bool has_sel = !sel.is_empty();
-        const bool can_undo = tab.hex_mode ? (tab.hex_buf.has_value() && tab.hex_buf->can_undo())
-                                           : tab.buffer.can_undo();
-        const bool can_redo = tab.hex_mode ? (tab.hex_buf.has_value() && tab.hex_buf->can_redo())
-                                           : tab.buffer.can_redo();
 
         HMENU m = ::CreatePopupMenu();
         spell_ctx_word_.clear();
@@ -2346,57 +3463,71 @@ class MainWindow {
                                       lbl.c_str());
                     }
                     ::AppendMenuW(m, MF_STRING, kCmdSpellIgnore, L"忽略此字");
-                    ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+                    menu_sep(m);
                     break;
                 }
             }
         }
-        ::AppendMenuW(m, MF_STRING | (can_undo ? 0 : MF_GRAYED), kCmdEditUndo, L"復原\tCtrl+Z");
-        ::AppendMenuW(m, MF_STRING | (can_redo ? 0 : MF_GRAYED), kCmdEditRedo, L"取消復原\tCtrl+Y");
-        ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m, MF_STRING | (has_sel && !tab.hex_mode ? 0 : MF_GRAYED), kCmdEditCut,
-                      L"剪下\tCtrl+X");
-        ::AppendMenuW(m, MF_STRING | (has_sel && !tab.hex_mode ? 0 : MF_GRAYED), kCmdEditCopy,
-                      L"複製\tCtrl+C");
-        ::AppendMenuW(m, MF_STRING | (!tab.hex_mode ? 0 : MF_GRAYED), kCmdEditPaste,
-                      L"貼上\tCtrl+V");
-        ::AppendMenuW(m, MF_STRING | (has_sel && !tab.hex_mode ? 0 : MF_GRAYED), kCmdEditDelete,
-                      L"刪除");
-        ::AppendMenuW(m, MF_STRING | (!tab.hex_mode ? 0 : MF_GRAYED), kCmdEditSelectAll,
-                      L"全選\tCtrl+A");
-        ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m, MF_STRING | (!tab.hex_mode ? 0 : MF_GRAYED), kCmdEditDupLine,
-                      L"複製目前行\tCtrl+D");
-        ::AppendMenuW(m, MF_STRING | (!tab.hex_mode ? 0 : MF_GRAYED), kCmdEditDelLine,
-                      L"刪除目前行");
-        ::AppendMenuW(m, MF_STRING | (!tab.hex_mode ? 0 : MF_GRAYED), kCmdEditToggleComment,
-                      L"切換註解\tCtrl+Q");
-        ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m, MF_STRING | (!tab.hex_mode ? 0 : MF_GRAYED), kCmdBookmarkToggle,
-                      L"切換書籤\tCtrl+F2");
-        ::AppendMenuW(m, MF_STRING, kCmdToolsWordCount, L"字數統計");
-
-        ::TrackPopupMenu(m, TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, 0, hwnd_, nullptr);
-        ::DestroyMenu(m);
+        // Notepad++ editor context menu
+        menu_add(m, kCmdEditCut, L"剪下");
+        menu_add(m, kCmdEditCopy, L"複製");
+        menu_add(m, kCmdEditPaste, L"貼上");
+        menu_add(m, kCmdEditDelete, L"刪除");
+        menu_add(m, kCmdEditSelectAll, L"全選");
+        menu_add(m, kCmdEditBeginEndSelect, L"開始/結束選取");
+        menu_sep(m);
+        HMENU style = menu_sub(m, L"樣式標記");
+        menu_add(style, kCmdEditStyle1, L"使用樣式 1");
+        menu_add(style, kCmdEditStyle2, L"使用樣式 2");
+        menu_add(style, kCmdEditStyle3, L"使用樣式 3");
+        menu_add(style, kCmdEditStyle4, L"使用樣式 4");
+        menu_add(style, kCmdEditStyle5, L"使用樣式 5");
+        menu_sep(style);
+        menu_add(style, kCmdEditClearStyles, L"清除所有樣式");
+        menu_sep(m);
+        menu_add(m, kCmdEditUpper, L"轉為大寫");
+        menu_add(m, kCmdEditLower, L"轉為小寫");
+        menu_sep(m);
+        menu_add(m, kCmdEditOpenFileAtCaret, L"開啟檔案");
+        menu_add(m, kCmdEditSearchWeb, L"在網路上搜尋");
+        menu_sep(m);
+        menu_add(m, kCmdEditToggleComment, L"切換單行註解");
+        menu_add(m, kCmdEditBlockComment, L"區塊註解");
+        menu_add(m, kCmdEditBlockUncomment, L"取消區塊註解");
+        menu_sep(m);
+        menu_add(m, kCmdEditHideLines, L"隱藏行");
+        menu_add(m, kCmdBookmarkToggle, L"切換書籤");
+        menu_add(m, kCmdToolsWordCount, L"字數統計");
+        track_popup(m, screen_pt);
     }
 
     void show_tab_context_menu(POINT screen_pt) {
-        const auto& tab = active_tab();
-        const bool has_path = !tab.path.empty();
         HMENU m = ::CreatePopupMenu();
-        ::AppendMenuW(m, MF_STRING, kCmdFileCloseTab, L"關閉分頁\tCtrl+W");
-        ::AppendMenuW(m, MF_STRING | (tabs_.size() > 1 ? 0 : MF_GRAYED), kCmdFileCloseOthers,
-                      L"關閉其他分頁");
-        ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m, MF_STRING, kCmdFileSave, L"儲存\tCtrl+S");
-        ::AppendMenuW(m, MF_STRING, kCmdFileSaveAs, L"另存新檔...");
-        ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
-        ::AppendMenuW(m, MF_STRING | (has_path ? 0 : MF_GRAYED), kCmdFileCopyPath, L"複製完整路徑");
-        ::AppendMenuW(m, MF_STRING | (has_path ? 0 : MF_GRAYED), kCmdFileCopyName, L"複製檔名");
-        ::AppendMenuW(m, MF_STRING | (has_path ? 0 : MF_GRAYED), kCmdFileOpenFolder,
-                      L"開啟所在資料夾");
-        ::TrackPopupMenu(m, TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, 0, hwnd_, nullptr);
-        ::DestroyMenu(m);
+        menu_add(m, kCmdFileCloseTab, L"關閉");
+        menu_add(m, kCmdFileCloseOthers, L"關閉其他檔案");
+        menu_add(m, kCmdFileCloseLeft, L"關閉左側全部檔案");
+        menu_add(m, kCmdFileCloseRight, L"關閉右側全部檔案");
+        menu_add(m, kCmdFileCloseUnchanged, L"關閉所有未變更的檔案");
+        menu_add(m, kCmdFileSave, L"儲存");
+        menu_add(m, kCmdFileSaveAs, L"另存新檔...");
+        menu_add(m, kCmdFileRename, L"重新命名...");
+        menu_add(m, kCmdFileRecycle, L"移至資源回收筒");
+        menu_add(m, kCmdFileReload, L"重新載入");
+        menu_add(m, kCmdFilePrint, L"列印...");
+        menu_sep(m);
+        menu_add(m, kCmdFileOpenFolder, L"在檔案總管中開啟所在資料夾");
+        menu_add(m, kCmdFileOpenCmd, L"在命令提示字元開啟");
+        menu_sep(m);
+        menu_add(m, kCmdFileCopyPath, L"複製完整檔案路徑");
+        menu_add(m, kCmdFileCopyName, L"複製檔案名稱");
+        menu_add(m, kCmdFileCopyDir, L"複製目前目錄路徑");
+        menu_sep(m);
+        menu_add(m, kCmdEditToggleReadOnly, L"設為唯讀");
+        menu_add(m, kCmdEditClearReadOnlyAttr, L"清除檔案的唯讀屬性");
+        menu_sep(m);
+        menu_add(m, kCmdViewMoveOther, L"移到另一個檢視");
+        menu_add(m, kCmdViewCloneOther, L"複製到另一個檢視");
+        track_popup(m, screen_pt);
     }
 
     void open_find_or_replace(bool is_replace) {
@@ -2415,7 +3546,2125 @@ class MainWindow {
         find_dlg_ = is_replace ? ::ReplaceTextW(&find_fr_) : ::FindTextW(&find_fr_);
     }
 
+    // ================================================================ frame (pass 1)
+
+    std::filesystem::path settings_path() const {
+        return recovery::default_config_dir() / "settings.json";
+    }
+
+    void save_settings_now() noexcept {
+        try {
+            std::error_code ec;
+            std::filesystem::create_directories(recovery::default_config_dir(), ec);
+            settings_.save(settings_path());
+        } catch (...) {
+        }
+    }
+
+    static std::string path_utf8(const std::filesystem::path& p) { return to_utf8(p.wstring()); }
+
+    static std::optional<std::filesystem::file_time_type>
+    query_disk_time(const std::filesystem::path& p) {
+        std::error_code ec;
+        const auto t = std::filesystem::last_write_time(p, ec);
+        if (ec) {
+            return std::nullopt;
+        }
+        return t;
+    }
+
+    std::size_t active_index() const noexcept { return tab_index_for_pane(active_pane_); }
+
+    void activate_tab(std::size_t i) {
+        if (i >= tabs_.size()) {
+            return;
+        }
+        if (split_view_ && active_pane_ == 1) {
+            right_tab_idx_ = i;
+        } else {
+            active_idx_ = i;
+        }
+    }
+
+    void add_recent(const std::filesystem::path& p) {
+        if (p.empty()) {
+            return;
+        }
+        const std::string s = path_utf8(p);
+        auto& rf = settings_.recent_files;
+        rf.erase(std::remove(rf.begin(), rf.end(), s), rf.end());
+        rf.insert(rf.begin(), s);
+        if (rf.size() > kMaxRecentFiles) {
+            rf.resize(kMaxRecentFiles);
+        }
+        rebuild_recent_menu();
+    }
+
+    void fix_indices_after_erase(std::size_t erased) {
+        auto fix = [&](std::size_t& idx) {
+            if (idx > erased) {
+                --idx;
+            }
+            if (idx >= tabs_.size()) {
+                idx = tabs_.empty() ? 0 : tabs_.size() - 1;
+            }
+        };
+        fix(active_idx_);
+        fix(right_tab_idx_);
+        if (tabs_.size() < 2) {
+            diff_mode_ = false;
+        }
+    }
+
+    /// Saves tab `i` (Save As when requested or untitled). Returns false on cancel/failure.
+    bool save_tab_at(std::size_t i, bool save_as) {
+        if (i >= tabs_.size()) {
+            return false;
+        }
+        auto& tab = tabs_[i];
+        std::filesystem::path target = tab.path;
+        if (save_as || target.empty()) {
+            wchar_t file_buf[4096]{};
+            const std::wstring init = target.empty() ? tab.tab_title() : target.wstring();
+            std::wcsncpy(file_buf, init.c_str(), std::size(file_buf) - 1);
+            OPENFILENAMEW ofn{};
+            ofn.lStructSize = sizeof(ofn);
+            ofn.hwndOwner = hwnd_;
+            ofn.lpstrFilter = L"所有檔案 (*.*)\0*.*\0文字檔 (*.txt)\0*.txt\0";
+            ofn.lpstrFile = file_buf;
+            ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+            ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+            if (::GetSaveFileNameW(&ofn) == 0) {
+                return false;
+            }
+            target = std::filesystem::path(file_buf);
+        }
+        try {
+            if (tab.hex_mode && tab.hex_buf.has_value()) {
+                tab.hex_buf->save_to(target);
+                tab.hex_modified = false;
+            } else {
+                const auto bytes =
+                    file_io::encode_document(tab.buffer.text(), tab.encoding, tab.eol);
+                file_io::durable_write(target, bytes);
+                tab.buffer.mark_saved();
+            }
+            const bool renamed = tab.path != target;
+            tab.path = target;
+            if (renamed) {
+                tab.language = highlight::detect_language(target.filename().string());
+            }
+            tab.disk_time = query_disk_time(target);
+            add_recent(target);
+            sync_tabs_ui();
+            return true;
+        } catch (const std::exception& e) {
+            ::MessageBoxW(hwnd_, to_wide(e.what()).c_str(), L"儲存失敗", MB_ICONERROR | MB_OK);
+            return false;
+        }
+    }
+
+    /// Closes tab `i`, asking 儲存/不儲存/取消 when it is modified. False when cancelled.
+    bool close_tab_at(std::size_t i, bool prompt) {
+        if (i >= tabs_.size()) {
+            return false;
+        }
+        if (prompt && tabs_[i].is_dirty()) {
+            activate_tab(i);
+            sync_tabs_ui();
+            const int r = ask_save_changes(
+                hwnd_, tabs_[i].path.empty() ? tabs_[i].tab_title() : tabs_[i].path.wstring());
+            if (r == IDCANCEL) {
+                return false;
+            }
+            if (r == IDYES && !save_tab_at(i, false)) {
+                return false;
+            }
+        }
+        if (!tabs_[i].path.empty()) {
+            closed_paths_.push_back(tabs_[i].path);
+            add_recent(tabs_[i].path);
+        }
+        if (tabs_.size() == 1) {
+            tabs_[0] = DocumentTab{};
+            tabs_[0].untitled_no = ++untitled_counter_;
+            active_idx_ = 0;
+            right_tab_idx_ = 0;
+            diff_mode_ = false;
+        } else {
+            tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(i));
+            fix_indices_after_erase(i);
+        }
+        return true;
+    }
+
+    /// Closes every tab whose index satisfies `pred` (highest index first).
+    template <typename Pred> bool close_tabs_where(Pred pred) {
+        for (std::size_t k = tabs_.size(); k-- > 0;) {
+            if (k < tabs_.size() && pred(k)) {
+                if (!close_tab_at(k, true)) {
+                    sync_tabs_ui();
+                    return false;
+                }
+            }
+        }
+        sync_tabs_ui();
+        return true;
+    }
+
+    bool close_others_than(std::size_t keep) {
+        // Close right side first so `keep` index stays valid, then left side.
+        for (std::size_t k = tabs_.size(); k-- > keep + 1;) {
+            if (!close_tab_at(k, true)) {
+                sync_tabs_ui();
+                return false;
+            }
+        }
+        for (std::size_t k = keep; k-- > 0;) {
+            if (!close_tab_at(k, true)) {
+                sync_tabs_ui();
+                return false;
+            }
+        }
+        activate_tab(0);
+        sync_tabs_ui();
+        return true;
+    }
+
+    /// Asks for each modified document before exit. False when the user cancels.
+    bool confirm_close_all_dirty() {
+        for (std::size_t i = 0; i < tabs_.size(); ++i) {
+            if (!tabs_[i].is_dirty()) {
+                continue;
+            }
+            activate_tab(i);
+            sync_tabs_ui();
+            const int r = ask_save_changes(
+                hwnd_, tabs_[i].path.empty() ? tabs_[i].tab_title() : tabs_[i].path.wstring());
+            if (r == IDCANCEL) {
+                return false;
+            }
+            if (r == IDYES && !save_tab_at(i, false)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    void reload_tab(std::size_t i, bool ask) {
+        if (i >= tabs_.size() || tabs_[i].path.empty()) {
+            return;
+        }
+        auto& tab = tabs_[i];
+        if (ask && tab.is_dirty()) {
+            const std::wstring msg =
+                L"確定要重新載入 \"" + tab.path.wstring() + L"\" 並放棄所做的變更嗎？";
+            if (::MessageBoxW(hwnd_, msg.c_str(), L"重新載入", MB_YESNO | MB_ICONQUESTION) !=
+                IDYES) {
+                return;
+            }
+        }
+        try {
+            const auto loaded = file_io::load_document(tab.path);
+            const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
+            tab.encoding = loaded.encoding;
+            tab.eol = loaded.eol;
+            if (loaded.is_binary) {
+                tab.hex_mode = true;
+                tab.hex_buf = HexBuf::map_file(tab.path);
+                tab.hex_modified = false;
+            } else {
+                tab.hex_mode = false;
+                tab.hex_buf.reset();
+                tab.buffer = TextBuffer(loaded.text);
+                tab.buffer.mark_saved();
+                tab.buffer.set_selections(
+                    {Sel::caret(std::min(sel.head, tab.buffer.char_length()))});
+                tab.top_line = std::min(tab.top_line, tab.buffer.line_count() - 1);
+            }
+            tab.disk_time = query_disk_time(tab.path);
+            sync_tabs_ui();
+        } catch (const std::exception& e) {
+            ::MessageBoxW(hwnd_, to_wide(e.what()).c_str(), L"重新載入失敗",
+                          MB_ICONERROR | MB_OK);
+        }
+    }
+
+    /// Notepad++-style detection of files changed or deleted by other programs.
+    void check_disk_changes() {
+        if (checking_disk_) {
+            return;
+        }
+        checking_disk_ = true;
+        for (std::size_t i = 0; i < tabs_.size(); ++i) {
+            auto& tab = tabs_[i];
+            if (tab.path.empty() || !tab.disk_time.has_value()) {
+                continue;
+            }
+            std::error_code ec;
+            if (!std::filesystem::exists(tab.path, ec)) {
+                activate_tab(i);
+                sync_tabs_ui();
+                const std::wstring msg = L"檔案 \"" + tab.path.wstring() +
+                                         L"\" 已不存在。\n是否要將此檔案保留在編輯器中？";
+                const int r = ::MessageBoxW(hwnd_, msg.c_str(), L"保留不存在的檔案",
+                                            MB_YESNO | MB_ICONWARNING);
+                if (r == IDYES) {
+                    tabs_[i].disk_time.reset();
+                } else {
+                    close_tab_at(i, false);
+                    sync_tabs_ui();
+                    --i;
+                }
+                continue;
+            }
+            const auto now = query_disk_time(tab.path);
+            if (now.has_value() && *now != *tab.disk_time) {
+                activate_tab(i);
+                sync_tabs_ui();
+                std::wstring msg = L"\"" + tab.path.wstring() + L"\"\n\n此檔案已被其他程式修改。\n是否要重新載入？";
+                if (tab.is_dirty()) {
+                    msg += L"\n(重新載入將放棄目前未儲存的變更)";
+                }
+                const int r =
+                    ::MessageBoxW(hwnd_, msg.c_str(), L"重新載入", MB_YESNO | MB_ICONQUESTION);
+                if (r == IDYES) {
+                    reload_tab(i, false);
+                } else {
+                    tabs_[i].disk_time = now;
+                }
+            }
+        }
+        checking_disk_ = false;
+    }
+
+    void cmd_rename() {
+        auto& tab = active_tab();
+        if (tab.path.empty()) {
+            save_tab_at(active_index(), true);
+            return;
+        }
+        wchar_t file_buf[4096]{};
+        std::wcsncpy(file_buf, tab.path.wstring().c_str(), std::size(file_buf) - 1);
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = hwnd_;
+        ofn.lpstrTitle = L"重新命名";
+        ofn.lpstrFilter = L"所有檔案 (*.*)\0*.*\0";
+        ofn.lpstrFile = file_buf;
+        ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
+        ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+        if (::GetSaveFileNameW(&ofn) == 0) {
+            return;
+        }
+        const std::filesystem::path target(file_buf);
+        if (target == tab.path) {
+            return;
+        }
+        if (::MoveFileExW(tab.path.c_str(), target.c_str(), MOVEFILE_COPY_ALLOWED) == 0) {
+            ::MessageBoxW(hwnd_, L"無法重新命名檔案。", L"重新命名", MB_ICONERROR | MB_OK);
+            return;
+        }
+        tab.path = target;
+        tab.language = highlight::detect_language(target.filename().string());
+        tab.disk_time = query_disk_time(target);
+        add_recent(target);
+        sync_tabs_ui();
+    }
+
+    void cmd_recycle() {
+        const std::size_t i = active_index();
+        const auto path = tabs_[i].path;
+        if (path.empty()) {
+            return;
+        }
+        const std::wstring q = L"確定要將 \"" + path.wstring() + L"\" 移至資源回收筒嗎？";
+        if (::MessageBoxW(hwnd_, q.c_str(), L"移至資源回收筒", MB_YESNO | MB_ICONQUESTION) !=
+            IDYES) {
+            return;
+        }
+        std::wstring from = path.wstring();
+        from.push_back(L'\0'); // double-null terminated
+        SHFILEOPSTRUCTW op{};
+        op.hwnd = hwnd_;
+        op.wFunc = FO_DELETE;
+        op.pFrom = from.c_str();
+        op.fFlags = FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT;
+        if (::SHFileOperationW(&op) != 0 || op.fAnyOperationsAborted != FALSE) {
+            ::MessageBoxW(hwnd_, L"無法移至資源回收筒。", L"移至資源回收筒",
+                          MB_ICONERROR | MB_OK);
+            return;
+        }
+        close_tab_at(i, false);
+        sync_tabs_ui();
+    }
+
+    void open_in_explorer(const std::filesystem::path& p) {
+        if (p.empty()) {
+            return;
+        }
+        const std::wstring arg = L"/select,\"" + p.wstring() + L"\"";
+        ::ShellExecuteW(hwnd_, L"open", L"explorer.exe", arg.c_str(), nullptr, SW_SHOWNORMAL);
+    }
+
+    void open_cmd_at(const std::filesystem::path& p) {
+        if (p.empty()) {
+            return;
+        }
+        const std::wstring dir = p.parent_path().wstring();
+        ::ShellExecuteW(hwnd_, L"open", L"cmd.exe", nullptr, dir.c_str(), SW_SHOWNORMAL);
+    }
+
+    void print_active_tab() {
+        const auto& tab = active_tab();
+        if (tab.hex_mode) {
+            ::MessageBoxW(hwnd_, L"十六進位模式不支援列印，請先切回文字模式。", L"列印",
+                          MB_ICONINFORMATION | MB_OK);
+            return;
+        }
+        PRINTDLGW pd{};
+        pd.lStructSize = sizeof(pd);
+        pd.hwndOwner = hwnd_;
+        pd.Flags = PD_RETURNDC | PD_NOSELECTION | PD_NOPAGENUMS | PD_USEDEVMODECOPIESANDCOLLATE;
+        if (::PrintDlgW(&pd) == 0 || pd.hDC == nullptr) {
+            return;
+        }
+        HDC dc = pd.hDC;
+        const int dpi_x = ::GetDeviceCaps(dc, LOGPIXELSX);
+        const int dpi_y = ::GetDeviceCaps(dc, LOGPIXELSY);
+        const int page_w = ::GetDeviceCaps(dc, HORZRES);
+        const int page_h = ::GetDeviceCaps(dc, VERTRES);
+        const int margin_x = dpi_x / 2;
+        const int margin_y = dpi_y / 2;
+        HFONT font = ::CreateFontW(-::MulDiv(10, dpi_y, 72), 0, 0, 0, FW_NORMAL, FALSE, FALSE,
+                                   FALSE, DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                   DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+        HGDIOBJ old_font = ::SelectObject(dc, font);
+        TEXTMETRICW tm{};
+        ::GetTextMetricsW(dc, &tm);
+        const int lh = static_cast<int>(tm.tmHeight + tm.tmExternalLeading);
+        const int usable_w = std::max(lh, page_w - 2 * margin_x);
+        const int footer_y = page_h - margin_y + lh / 2;
+        const int bottom = page_h - margin_y - lh;
+
+        const std::wstring title = tab.path.empty() ? tab.tab_title() : tab.path.wstring();
+        DOCINFOW di{};
+        di.cbSize = sizeof(di);
+        di.lpszDocName = title.c_str();
+        if (::StartDocW(dc, &di) > 0) {
+            int page = 1;
+            int y = margin_y;
+            ::StartPage(dc);
+            auto footer = [&]() {
+                const std::wstring f = title + L"    第 " + std::to_wstring(page) + L" 頁";
+                ::TextOutW(dc, margin_x, footer_y, f.c_str(), static_cast<int>(f.size()));
+            };
+            const std::size_t tab_w = std::max<std::size_t>(1, settings_.tab_width);
+            for (std::size_t ln = 0; ln < tab.buffer.line_count(); ++ln) {
+                std::wstring raw = to_wide(tab.buffer.line_text(ln));
+                std::wstring line;
+                for (const wchar_t ch : raw) {
+                    if (ch == L'\t') {
+                        line.append(tab_w - (line.size() % tab_w), L' ');
+                    } else if (ch != L'\r' && ch != L'\n') {
+                        line.push_back(ch);
+                    }
+                }
+                std::size_t off = 0;
+                do {
+                    if (y > bottom) {
+                        footer();
+                        ::EndPage(dc);
+                        ++page;
+                        ::StartPage(dc);
+                        ::SelectObject(dc, font);
+                        y = margin_y;
+                    }
+                    int fit = 0;
+                    SIZE sz{};
+                    const int remain = static_cast<int>(line.size() - off);
+                    if (remain > 0) {
+                        ::GetTextExtentExPointW(dc, line.c_str() + off, remain, usable_w, &fit,
+                                                nullptr, &sz);
+                        fit = std::clamp(fit, 1, remain);
+                        ::TextOutW(dc, margin_x, y, line.c_str() + off, fit);
+                    }
+                    off += static_cast<std::size_t>(std::max(fit, 0));
+                    y += lh;
+                } while (off < line.size());
+            }
+            footer();
+            ::EndPage(dc);
+            ::EndDoc(dc);
+        }
+        ::SelectObject(dc, old_font);
+        ::DeleteObject(font);
+        ::DeleteDC(dc);
+        if (pd.hDevMode != nullptr) {
+            ::GlobalFree(pd.hDevMode);
+        }
+        if (pd.hDevNames != nullptr) {
+            ::GlobalFree(pd.hDevNames);
+        }
+    }
+
+    void reinterpret_encoding(file_io::Encoding enc) {
+        auto& tab = active_tab();
+        if (tab.path.empty() || tab.hex_mode) {
+            return;
+        }
+        if (tab.is_dirty()) {
+            if (::MessageBoxW(hwnd_, L"以其他編碼重新解讀會放棄未儲存的變更，是否繼續？",
+                              L"編碼", MB_YESNO | MB_ICONQUESTION) != IDYES) {
+                return;
+            }
+        }
+        try {
+            std::ifstream ifs(tab.path, std::ios::binary);
+            const std::vector<std::uint8_t> bytes((std::istreambuf_iterator<char>(ifs)),
+                                                  std::istreambuf_iterator<char>());
+            const std::string decoded = file_io::decode_bytes(bytes, enc);
+            tab.eol = file_io::detect_eol(decoded);
+            tab.buffer = TextBuffer(file_io::convert_eol(decoded, file_io::Eol::Lf));
+            tab.buffer.mark_saved();
+            tab.encoding = enc;
+            tab.top_line = 0;
+            sync_tabs_ui();
+        } catch (const std::exception& e) {
+            ::MessageBoxW(hwnd_, to_wide(e.what()).c_str(), L"編碼", MB_ICONERROR | MB_OK);
+        }
+    }
+
+    void sort_tabs(int mode) {
+        if (tabs_.size() < 2) {
+            return;
+        }
+        std::vector<std::size_t> order(tabs_.size());
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            order[i] = i;
+        }
+        auto key = [&](std::size_t i) -> std::wstring {
+            const auto& t = tabs_[i];
+            if (mode == 0) {
+                return t.tab_title();
+            }
+            if (mode == 1) {
+                return t.path.empty() ? t.tab_title() : t.path.wstring();
+            }
+            return t.path.extension().wstring() + L"\x01" + t.tab_title();
+        };
+        std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+            return ::lstrcmpiW(key(a).c_str(), key(b).c_str()) < 0;
+        });
+        std::vector<DocumentTab> sorted;
+        sorted.reserve(tabs_.size());
+        std::vector<std::size_t> new_pos(tabs_.size());
+        for (std::size_t k = 0; k < order.size(); ++k) {
+            new_pos[order[k]] = k;
+            sorted.push_back(std::move(tabs_[order[k]]));
+        }
+        tabs_ = std::move(sorted);
+        active_idx_ = new_pos[active_idx_];
+        right_tab_idx_ = new_pos[std::min(right_tab_idx_, new_pos.size() - 1)];
+        sync_tabs_ui();
+    }
+
+    void move_tab(std::size_t from, std::size_t to) {
+        if (from == to || from >= tabs_.size() || to >= tabs_.size()) {
+            return;
+        }
+        DocumentTab t = std::move(tabs_[from]);
+        tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(from));
+        tabs_.insert(tabs_.begin() + static_cast<std::ptrdiff_t>(to), std::move(t));
+        auto remap = [&](std::size_t& idx) {
+            if (idx == from) {
+                idx = to;
+            } else if (from < to && idx > from && idx <= to) {
+                --idx;
+            } else if (from > to && idx >= to && idx < from) {
+                ++idx;
+            }
+        };
+        remap(active_idx_);
+        remap(right_tab_idx_);
+        sync_tabs_ui();
+    }
+
+    void toggle_full_screen() {
+        if (post_it_) {
+            toggle_post_it();
+        }
+        if (!full_screen_) {
+            saved_placement_.length = sizeof(saved_placement_);
+            ::GetWindowPlacement(hwnd_, &saved_placement_);
+            saved_style_ = ::GetWindowLongPtrW(hwnd_, GWL_STYLE);
+            MONITORINFO mi{};
+            mi.cbSize = sizeof(mi);
+            ::GetMonitorInfoW(::MonitorFromWindow(hwnd_, MONITOR_DEFAULTTONEAREST), &mi);
+            full_screen_ = true;
+            ::SetMenu(hwnd_, nullptr);
+            ::SetWindowLongPtrW(hwnd_, GWL_STYLE, saved_style_ & ~static_cast<LONG_PTR>(WS_OVERLAPPEDWINDOW));
+            ::SetWindowPos(hwnd_, HWND_TOP, mi.rcMonitor.left, mi.rcMonitor.top,
+                           mi.rcMonitor.right - mi.rcMonitor.left,
+                           mi.rcMonitor.bottom - mi.rcMonitor.top,
+                           SWP_FRAMECHANGED | SWP_NOOWNERZORDER);
+        } else {
+            full_screen_ = false;
+            ::SetWindowLongPtrW(hwnd_, GWL_STYLE, saved_style_);
+            ::SetMenu(hwnd_, menu_bar_);
+            ::SetWindowPlacement(hwnd_, &saved_placement_);
+            ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                           SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        }
+        layout_children();
+    }
+
+    void toggle_post_it() {
+        if (full_screen_) {
+            toggle_full_screen();
+        }
+        if (!post_it_) {
+            saved_style_ = ::GetWindowLongPtrW(hwnd_, GWL_STYLE);
+            post_it_ = true;
+            ::SetMenu(hwnd_, nullptr);
+            ::SetWindowLongPtrW(hwnd_, GWL_STYLE, saved_style_ & ~static_cast<LONG_PTR>(WS_CAPTION));
+        } else {
+            post_it_ = false;
+            ::SetWindowLongPtrW(hwnd_, GWL_STYLE, saved_style_);
+            ::SetMenu(hwnd_, menu_bar_);
+        }
+        ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED);
+        layout_children();
+    }
+
+    void apply_always_on_top() {
+        ::SetWindowPos(hwnd_, settings_.always_on_top ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    }
+
+    /// Keeps both panes scrolled together when 同步垂直/水平捲動 is on.
+    void apply_scroll_sync() {
+        if (!split_view_ || (!sync_v_ && !sync_h_) || tabs_.empty()) {
+            return;
+        }
+        const std::size_t ia = tab_index_for_pane(0);
+        const std::size_t ib = tab_index_for_pane(1);
+        if (ia == ib) {
+            return;
+        }
+        auto& a = tabs_[ia];
+        auto& b = tabs_[ib];
+        bool changed = false;
+        auto sync_axis = [&](std::size_t& va, std::size_t& vb, std::size_t* last, std::size_t max_b,
+                             std::size_t max_a) {
+            const bool a_moved = va != last[0];
+            const bool b_moved = vb != last[1];
+            if (a_moved && !b_moved) {
+                const long long d = static_cast<long long>(va) - static_cast<long long>(last[0]);
+                vb = static_cast<std::size_t>(
+                    std::clamp(static_cast<long long>(vb) + d, 0LL, static_cast<long long>(max_b)));
+                changed = true;
+            } else if (b_moved && !a_moved) {
+                const long long d = static_cast<long long>(vb) - static_cast<long long>(last[1]);
+                va = static_cast<std::size_t>(
+                    std::clamp(static_cast<long long>(va) + d, 0LL, static_cast<long long>(max_a)));
+                changed = true;
+            }
+            last[0] = va;
+            last[1] = vb;
+        };
+        if (sync_v_) {
+            sync_axis(a.top_line, b.top_line, sync_last_top_, b.buffer.line_count() - 1,
+                      a.buffer.line_count() - 1);
+        }
+        if (sync_h_) {
+            sync_axis(a.left_col, b.left_col, sync_last_left_, 100000, 100000);
+        }
+        if (changed) {
+            update_scrollbars();
+            ::InvalidateRect(canvas_left_, nullptr, FALSE);
+            ::InvalidateRect(canvas_right_, nullptr, FALSE);
+        }
+    }
+
+    void reset_scroll_sync_baseline() {
+        if (tabs_.empty()) {
+            return;
+        }
+        for (int p = 0; p < 2; ++p) {
+            const auto& t = tabs_[tab_index_for_pane(p)];
+            sync_last_top_[p] = t.top_line;
+            sync_last_left_[p] = t.left_col;
+        }
+    }
+
+    std::string selected_text_utf8() {
+        auto& tab = active_tab();
+        const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
+        if (sel.is_empty() || tab.hex_mode) {
+            return {};
+        }
+        const std::size_t b0 = utf8::char_to_byte(tab.buffer.text(), sel.start());
+        const std::size_t b1 = utf8::char_to_byte(tab.buffer.text(), sel.end());
+        return std::string(std::string_view{tab.buffer.text()}.substr(b0, b1 - b0));
+    }
+
+    /// Word (or, with `path_chars`, path-like token) around the caret.
+    std::string token_at_caret(bool path_chars) {
+        auto& tab = active_tab();
+        if (tab.hex_mode) {
+            return {};
+        }
+        const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
+        const std::size_t line = tab.buffer.char_to_line(sel.head);
+        const std::string_view lt = tab.buffer.line_text(line);
+        const std::size_t col_b = utf8::char_to_byte(lt, sel.head - tab.buffer.line_to_char(line));
+        auto is_tok = [&](unsigned char c) {
+            if (c >= 0x80U || std::isalnum(c) != 0 || c == '_') {
+                return true;
+            }
+            return path_chars && std::strchr(":\\/.-~$%+@#=", static_cast<int>(c)) != nullptr;
+        };
+        std::size_t b = std::min(col_b, lt.size());
+        std::size_t e = b;
+        while (b > 0 && is_tok(static_cast<unsigned char>(lt[b - 1]))) {
+            --b;
+        }
+        while (e < lt.size() && is_tok(static_cast<unsigned char>(lt[e]))) {
+            ++e;
+        }
+        return std::string(lt.substr(b, e - b));
+    }
+
+    void insert_text_at_caret(const std::string& utf8_text) {
+        auto& tab = active_tab();
+        if (tab.hex_mode || tab.read_only) {
+            return;
+        }
+        tab.buffer.insert_at_selections(utf8_text);
+        ensure_caret_visible();
+        sync_tabs_ui();
+    }
+
+    void insert_date_time(bool long_fmt) {
+        SYSTEMTIME st{};
+        ::GetLocalTime(&st);
+        wchar_t date[128]{};
+        wchar_t time[64]{};
+        ::GetDateFormatEx(LOCALE_NAME_USER_DEFAULT, long_fmt ? DATE_LONGDATE : DATE_SHORTDATE, &st,
+                          nullptr, date, 128, nullptr);
+        ::GetTimeFormatEx(LOCALE_NAME_USER_DEFAULT, long_fmt ? 0 : TIME_NOSECONDS, &st, nullptr,
+                          time, 64);
+        insert_text_at_caret(to_utf8(std::wstring(time) + L" " + date));
+    }
+
+    void select_between_brackets() {
+        auto& tab = active_tab();
+        if (tab.hex_mode) {
+            return;
+        }
+        const std::string& text = tab.buffer.text();
+        const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
+        std::size_t b = utf8::char_to_byte(text, sel.start());
+        int depth[3] = {0, 0, 0};
+        while (b > 0) {
+            --b;
+            const char c = text[b];
+            const char* closers = ")]}";
+            const char* openers = "([{";
+            for (int k = 0; k < 3; ++k) {
+                if (c == closers[k]) {
+                    ++depth[k];
+                } else if (c == openers[k]) {
+                    if (depth[k] > 0) {
+                        --depth[k];
+                    } else {
+                        const std::size_t open_c = utf8::byte_to_char(text, b);
+                        const auto m = tab.buffer.find_matching_bracket(open_c);
+                        if (m.has_value() && *m >= sel.end()) {
+                            tab.buffer.set_selections({Sel::range(open_c + 1, *m)});
+                            ensure_caret_visible();
+                            sync_tabs_ui();
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    void find_selected(bool forward) {
+        std::string word = selected_text_utf8();
+        if (word.empty()) {
+            word = token_at_caret(false);
+        }
+        if (word.empty() || word.find('\n') != std::string::npos) {
+            return;
+        }
+        const std::wstring w = to_wide(word);
+        std::wcsncpy(find_buf_, w.c_str(), std::size(find_buf_) - 1);
+        find_fr_.Flags |= FR_MATCHCASE;
+        find_fr_.Flags &= ~static_cast<DWORD>(FR_WHOLEWORD);
+        const bool regex = use_regex_search_;
+        use_regex_search_ = false;
+        run_find_next(forward);
+        use_regex_search_ = regex;
+    }
+
+    void bookmark_prev() {
+        auto& tab = active_tab();
+        if (tab.bookmarks.empty()) {
+            return;
+        }
+        const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
+        const std::size_t cur = tab.buffer.char_to_line(sel.head);
+        auto it = tab.bookmarks.lower_bound(cur);
+        const std::size_t line = (it == tab.bookmarks.begin()) ? *tab.bookmarks.rbegin() : *(--it);
+        tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
+        tab.top_line = line > 3 ? (line - 3) : 0;
+        sync_tabs_ui();
+    }
+
+    void bookmark_paste_replace() {
+        auto& tab = active_tab();
+        if (tab.bookmarks.empty() || tab.hex_mode) {
+            return;
+        }
+        std::string clip = get_clipboard_utf8();
+        if (clip.empty()) {
+            return;
+        }
+        if (clip.back() != '\n') {
+            clip.push_back('\n');
+        }
+        const std::size_t first = *tab.bookmarks.begin();
+        tab.buffer.apply_edits(bookmarks::deletions(tab.buffer, tab.bookmarks));
+        tab.bookmarks.clear();
+        const std::size_t line = std::min(first, tab.buffer.line_count() - 1);
+        const std::size_t pos = (first >= tab.buffer.line_count()) ? tab.buffer.char_length()
+                                                                    : tab.buffer.line_to_char(line);
+        tab.buffer.apply_edits({TextEdit{pos, pos, clip}});
+        sync_tabs_ui();
+    }
+
+    void move_to_other_view(bool clone) {
+        const std::size_t cur = active_index();
+        if (!split_view_) {
+            split_view_ = true;
+            active_pane_ = 0;
+        }
+        const int other = 1 - active_pane_;
+        if (other == 1) {
+            right_tab_idx_ = cur;
+            if (!clone && tabs_.size() > 1) {
+                active_idx_ = (cur + 1) % tabs_.size();
+            }
+        } else {
+            active_idx_ = cur;
+            if (!clone && tabs_.size() > 1) {
+                right_tab_idx_ = (cur + 1) % tabs_.size();
+            }
+        }
+        active_pane_ = other;
+        layout_children();
+        ::SetFocus(active_canvas());
+        sync_tabs_ui();
+    }
+
+    // ---------------------------------------------------------------- run / macros
+    void cmd_run() {
+        const std::wstring init =
+            last_run_cmd_.empty() && !settings_.run_history.empty()
+                ? to_wide(settings_.run_history.front())
+                : last_run_cmd_;
+        const auto cmd = prompt_text_input(
+            hwnd_, L"執行...",
+            L"要執行的程式 (可用 $(FULL_CURRENT_PATH) $(CURRENT_DIRECTORY) $(FILE_NAME) "
+            L"$(NAME_PART) $(EXT_PART) $(CURRENT_WORD))：",
+            init);
+        if (!cmd.has_value() || cmd->empty()) {
+            return;
+        }
+        last_run_cmd_ = *cmd;
+        auto& hist = settings_.run_history;
+        const std::string u = to_utf8(*cmd);
+        hist.erase(std::remove(hist.begin(), hist.end(), u), hist.end());
+        hist.insert(hist.begin(), u);
+        if (hist.size() > 20) {
+            hist.resize(20);
+        }
+        std::wstring expanded = expand_run_vars(*cmd, active_tab().path, to_wide(token_at_caret(false)));
+        STARTUPINFOW si{};
+        si.cb = sizeof(si);
+        PROCESS_INFORMATION pi{};
+        std::vector<wchar_t> buf(expanded.begin(), expanded.end());
+        buf.push_back(L'\0');
+        if (::CreateProcessW(nullptr, buf.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &si,
+                             &pi) != 0) {
+            ::CloseHandle(pi.hThread);
+            ::CloseHandle(pi.hProcess);
+            return;
+        }
+        const auto r = reinterpret_cast<INT_PTR>(
+            ::ShellExecuteW(hwnd_, L"open", expanded.c_str(), nullptr, nullptr, SW_SHOWNORMAL));
+        if (r <= 32) {
+            ::MessageBoxW(hwnd_, (L"無法執行：\n" + expanded).c_str(), L"執行",
+                          MB_ICONERROR | MB_OK);
+        }
+    }
+
+    static bool is_macro_recordable(UINT id) noexcept {
+        return (id >= kCmdEditUndo && id < kCmdSearchFind) ||
+               (id >= kCmdXfSortNatural && id < kCmdViewHex) ||
+               id == kCmdSearchFindNext || id == kCmdSearchFindPrev ||
+               id == kCmdSearchSelFindNext || id == kCmdSearchSelFindPrev ||
+               id == kCmdSearchGotoBracket || id == kCmdSearchSelectBrackets ||
+               (id >= kCmdBookmarkToggle && id <= kCmdBookmarkDelete) ||
+               (id >= kCmdBookmarkPrev && id <= kCmdBookmarkDelUnmarked) ||
+               (id >= kCmdEditInsertDateShort && id <= kCmdEditSortLenAsc && !is_pass2_stub(id) &&
+                id != kCmdEditToggleReadOnly && id != kCmdEditClearReadOnlyAttr &&
+                id != kCmdEditOpenFileAtCaret && id != kCmdEditSearchWeb);
+    }
+
+    static bool is_macro_key(WPARAM vk) noexcept {
+        switch (vk) {
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_UP:
+        case VK_DOWN:
+        case VK_HOME:
+        case VK_END:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_BACK:
+        case VK_DELETE:
+        case VK_RETURN:
+        case VK_TAB:
+        case VK_INSERT:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    /// Records typed characters and navigation keys sent to the editor canvases.
+    void macro_observe(const MSG& msg) {
+        if (!macro_recording_ || macro_playing_ ||
+            (msg.hwnd != canvas_left_ && msg.hwnd != canvas_right_)) {
+            return;
+        }
+        if (msg.message == WM_CHAR) {
+            macro_current_.push_back("T" + std::to_string(static_cast<unsigned>(msg.wParam)));
+        } else if (msg.message == WM_KEYDOWN && is_macro_key(msg.wParam)) {
+            int mods = 0;
+            mods |= (::GetKeyState(VK_SHIFT) < 0) ? 1 : 0;
+            mods |= (::GetKeyState(VK_CONTROL) < 0) ? 2 : 0;
+            macro_current_.push_back("K" + std::to_string(static_cast<unsigned>(msg.wParam)) +
+                                     "," + std::to_string(mods));
+        }
+    }
+
+    void play_macro(const std::vector<std::string>& steps) {
+        if (steps.empty() || macro_playing_) {
+            return;
+        }
+        macro_playing_ = true;
+        for (const auto& st : steps) {
+            if (st.size() < 2) {
+                continue;
+            }
+            const HWND canvas = active_canvas();
+            try {
+                if (st[0] == 'C') {
+                    handle_command(static_cast<UINT>(std::stoul(st.substr(1))));
+                } else if (st[0] == 'T') {
+                    ::SendMessageW(canvas, WM_CHAR, static_cast<WPARAM>(std::stoul(st.substr(1))), 0);
+                } else if (st[0] == 'K') {
+                    const std::size_t comma = st.find(',');
+                    const auto vk = static_cast<WPARAM>(std::stoul(st.substr(1, comma - 1)));
+                    const int mods = comma == std::string::npos ? 0 : std::stoi(st.substr(comma + 1));
+                    BYTE saved[256]{};
+                    ::GetKeyboardState(saved);
+                    BYTE state[256]{};
+                    std::memcpy(state, saved, sizeof(state));
+                    state[VK_SHIFT] = static_cast<BYTE>((mods & 1) != 0 ? 0x80 : 0);
+                    state[VK_CONTROL] = static_cast<BYTE>((mods & 2) != 0 ? 0x80 : 0);
+                    ::SetKeyboardState(state);
+                    ::SendMessageW(canvas, WM_KEYDOWN, vk, 0);
+                    ::SetKeyboardState(saved);
+                }
+            } catch (...) {
+            }
+        }
+        macro_playing_ = false;
+        sync_tabs_ui();
+    }
+
+    static std::vector<std::string> split_macro(std::string_view data) {
+        std::vector<std::string> out;
+        std::size_t pos = 0;
+        while (pos < data.size()) {
+            const std::size_t semi = data.find(';', pos);
+            const std::size_t end = semi == std::string_view::npos ? data.size() : semi;
+            if (end > pos) {
+                out.emplace_back(data.substr(pos, end - pos));
+            }
+            pos = end + 1;
+        }
+        return out;
+    }
+
+    void save_current_macro() {
+        if (macro_current_.empty()) {
+            return;
+        }
+        const auto name = prompt_text_input(hwnd_, L"儲存巨集", L"巨集名稱：",
+                                            L"巨集 " + std::to_wstring(settings_.macros.size() + 1));
+        if (!name.has_value() || name->empty()) {
+            return;
+        }
+        std::string data;
+        for (const auto& s : macro_current_) {
+            data += s;
+            data.push_back(';');
+        }
+        std::string n = to_utf8(*name);
+        std::replace(n.begin(), n.end(), '\t', ' ');
+        settings_.macros.push_back(n + "\t" + data);
+        if (settings_.macros.size() > kMaxMacros) {
+            settings_.macros.erase(settings_.macros.begin());
+        }
+        rebuild_macro_menu();
+        save_settings_now();
+    }
+
+    void run_macro_multiple() {
+        const auto count = prompt_text_input(hwnd_, L"多次執行巨集", L"執行次數：", L"1");
+        if (!count.has_value()) {
+            return;
+        }
+        int n = 0;
+        try {
+            n = std::stoi(to_utf8(*count));
+        } catch (...) {
+            return;
+        }
+        n = std::clamp(n, 0, 100000);
+        const auto steps = macro_current_;
+        for (int i = 0; i < n; ++i) {
+            play_macro(steps);
+        }
+    }
+
+    // ---------------------------------------------------------------- incremental search
+    static constexpr int kIdIncEdit = 1020;
+
+    void create_incremental_bar() {
+        if (inc_bar_ != nullptr) {
+            return;
+        }
+        inc_bar_ = ::CreateWindowExW(0, L"NotEditIncBar", L"", WS_CHILD | WS_CLIPCHILDREN, 0, 0, 0,
+                                     0, hwnd_, nullptr, hinst_, this);
+        const auto mk = [&](const wchar_t* cls, const wchar_t* text, DWORD style, int id,
+                            DWORD ex = 0) {
+            HWND h = ::CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, 0, 0, 0, 0,
+                                       inc_bar_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
+                                       hinst_, nullptr);
+            ::SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(ui_font_), TRUE);
+            return h;
+        };
+        mk(L"BUTTON", L"×", BS_PUSHBUTTON | BS_FLAT, static_cast<int>(kCmdIncClose));
+        mk(L"STATIC", L"尋找：", SS_CENTERIMAGE, 0);
+        inc_edit_ = mk(L"EDIT", L"", ES_AUTOHSCROLL | WS_TABSTOP, kIdIncEdit, WS_EX_CLIENTEDGE);
+        mk(L"BUTTON", L"<", BS_PUSHBUTTON, static_cast<int>(kCmdIncPrev));
+        mk(L"BUTTON", L">", BS_PUSHBUTTON, static_cast<int>(kCmdIncNext));
+        inc_case_ = mk(L"BUTTON", L"大小寫須相符", BS_AUTOCHECKBOX, static_cast<int>(kCmdIncCase));
+        inc_status_ = mk(L"STATIC", L"", SS_CENTERIMAGE, 0);
+    }
+
+    int inc_bar_height() const noexcept {
+        return (inc_bar_ != nullptr && ::IsWindowVisible(inc_bar_) != 0) ? dpi_scale(30) : 0;
+    }
+
+    void layout_incremental_bar(int x, int y, int w) {
+        if (inc_bar_ == nullptr) {
+            return;
+        }
+        const int h = dpi_scale(30);
+        ::MoveWindow(inc_bar_, x, y, w, h, TRUE);
+        int cx = dpi_scale(4);
+        const int ch = dpi_scale(22);
+        const int cy = (h - ch) / 2;
+        HWND child = ::GetWindow(inc_bar_, GW_CHILD);
+        const int widths[] = {24, 48, 240, 28, 28, 120, 260};
+        for (int k = 0; child != nullptr && k < 7; ++k) {
+            const int cw = dpi_scale(widths[k]);
+            ::MoveWindow(child, cx, cy, cw, ch, TRUE);
+            cx += cw + dpi_scale(4);
+            child = ::GetWindow(child, GW_HWNDNEXT);
+        }
+    }
+
+    void show_incremental_bar(bool show) {
+        create_incremental_bar();
+        ::ShowWindow(inc_bar_, show ? SW_SHOW : SW_HIDE);
+        layout_children();
+        if (show) {
+            const std::string seed = selected_text_utf8();
+            if (!seed.empty() && seed.find('\n') == std::string::npos) {
+                ::SetWindowTextW(inc_edit_, to_wide(seed).c_str());
+            }
+            ::SetFocus(inc_edit_);
+            ::SendMessageW(inc_edit_, EM_SETSEL, 0, -1);
+        } else {
+            ::SetFocus(active_canvas());
+        }
+    }
+
+    void incremental_search(bool forward, bool live) {
+        if (inc_edit_ == nullptr || tabs_.empty()) {
+            return;
+        }
+        auto& tab = active_tab();
+        if (tab.hex_mode) {
+            return;
+        }
+        const int len = ::GetWindowTextLengthW(inc_edit_);
+        std::wstring w(static_cast<std::size_t>(len) + 1, L'\0');
+        ::GetWindowTextW(inc_edit_, w.data(), len + 1);
+        w.resize(static_cast<std::size_t>(len));
+        if (w.empty()) {
+            ::SetWindowTextW(inc_status_, L"");
+            return;
+        }
+        try {
+            const search::SearchOptions opts{
+                .match_case = ::SendMessageW(inc_case_, BM_GETCHECK, 0, 0) == BST_CHECKED,
+                .whole_word = false,
+                .use_regex = false,
+            };
+            const auto q = search::compile(to_utf8(w), opts);
+            const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
+            const std::size_t b0 = utf8::char_to_byte(tab.buffer.text(), sel.start());
+            const std::size_t b1 = utf8::char_to_byte(tab.buffer.text(), sel.end());
+            const auto m = live ? search::find_next(q, tab.buffer.text(), b0, b0, true)
+                                : search::find_next(q, tab.buffer.text(), b0, b1, forward);
+            if (!m.has_value()) {
+                ::SetWindowTextW(inc_status_, L"找不到符合的文字");
+                return;
+            }
+            ::SetWindowTextW(inc_status_, L"");
+            tab.buffer.set_selections({Sel::range(utf8::byte_to_char(tab.buffer.text(), m->start),
+                                                  utf8::byte_to_char(tab.buffer.text(), m->end))});
+            ensure_caret_visible();
+            sync_tabs_ui();
+        } catch (const std::exception&) {
+            ::SetWindowTextW(inc_status_, L"搜尋字串無效");
+        }
+    }
+
+    static LRESULT CALLBACK inc_bar_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        if (msg == WM_COMMAND) {
+            return ::SendMessageW(::GetParent(hwnd), WM_COMMAND, wp, lp);
+        }
+        return ::DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    // ---------------------------------------------------------------- tab bar
+    struct TabGeom {
+        RECT rc{};
+        RECT close_rc{};
+    };
+
+    std::vector<TabGeom> tab_bar_layout() const {
+        std::vector<TabGeom> out;
+        if (tab_hwnd_ == nullptr) {
+            return out;
+        }
+        RECT rc{};
+        ::GetClientRect(tab_hwnd_, &rc);
+        HDC hdc = ::GetDC(tab_hwnd_);
+        HGDIOBJ old = ::SelectObject(hdc, ui_font_ != nullptr ? static_cast<HGDIOBJ>(ui_font_)
+                                                              : ::GetStockObject(DEFAULT_GUI_FONT));
+        std::vector<int> widths;
+        int total = 0;
+        for (const auto& t : tabs_) {
+            const std::wstring title = t.tab_title();
+            SIZE sz{};
+            ::GetTextExtentPoint32W(hdc, title.c_str(), static_cast<int>(title.size()), &sz);
+            const int w = std::clamp(static_cast<int>(sz.cx) + dpi_scale(52), dpi_scale(70),
+                                     dpi_scale(260));
+            widths.push_back(w);
+            total += w;
+        }
+        ::SelectObject(hdc, old);
+        ::ReleaseDC(tab_hwnd_, hdc);
+        const int avail = std::max(1, static_cast<int>(rc.right) - dpi_scale(4));
+        if (total > avail && !widths.empty()) {
+            const int each = std::max(dpi_scale(48), avail / static_cast<int>(widths.size()));
+            for (auto& w : widths) {
+                w = std::min(w, each);
+            }
+        }
+        int x = dpi_scale(2);
+        const int top = dpi_scale(3);
+        for (const int w : widths) {
+            TabGeom g;
+            g.rc = RECT{x, top, x + w, rc.bottom};
+            const int cs = dpi_scale(14);
+            const int cx = g.rc.right - dpi_scale(6) - cs;
+            const int cy = (top + rc.bottom - cs) / 2;
+            g.close_rc = RECT{cx, cy, cx + cs, cy + cs};
+            out.push_back(g);
+            x += w;
+        }
+        return out;
+    }
+
+    int tab_hit_test(int x, int y, bool* on_close) const {
+        const auto geo = tab_bar_layout();
+        const POINT pt{x, y};
+        for (std::size_t i = 0; i < geo.size(); ++i) {
+            if (::PtInRect(&geo[i].rc, pt) != 0) {
+                if (on_close != nullptr) {
+                    *on_close = ::PtInRect(&geo[i].close_rc, pt) != 0;
+                }
+                return static_cast<int>(i);
+            }
+        }
+        if (on_close != nullptr) {
+            *on_close = false;
+        }
+        return -1;
+    }
+
+    void paint_tab_bar(HDC hdc, const RECT& rc) {
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        HDC mem = ::CreateCompatibleDC(hdc);
+        GdiObjectGuard bmp(::CreateCompatibleBitmap(hdc, w, h));
+        HGDIOBJ old_bmp = ::SelectObject(mem, bmp.get());
+        const bool dark = settings_.dark_mode;
+        const COLORREF bar_bg = dark ? RGB(0x21, 0x25, 0x2B) : RGB(0xF0, 0xF0, 0xF0);
+        const COLORREF active_bg = dark ? RGB(0x28, 0x2C, 0x34) : RGB(0xFF, 0xFF, 0xFF);
+        const COLORREF inactive_bg = dark ? RGB(0x30, 0x34, 0x3C) : RGB(0xE0, 0xE0, 0xE0);
+        const COLORREF hover_bg = dark ? RGB(0x38, 0x3D, 0x47) : RGB(0xEC, 0xEC, 0xEC);
+        const COLORREF edge = dark ? RGB(0x3E, 0x44, 0x51) : RGB(0xB4, 0xB4, 0xB4);
+        const COLORREF text_active = dark ? RGB(0xE6, 0xED, 0xF3) : RGB(0x00, 0x00, 0x00);
+        const COLORREF text_inactive = dark ? RGB(0x9D, 0xA5, 0xB4) : RGB(0x60, 0x60, 0x60);
+        const COLORREF accent = RGB(0xFA, 0xAA, 0x3C); // Notepad++-like orange
+        {
+            GdiObjectGuard br(::CreateSolidBrush(bar_bg));
+            ::FillRect(mem, &rc, static_cast<HBRUSH>(br.get()));
+        }
+        HGDIOBJ old_font = ::SelectObject(mem, ui_font_ != nullptr ? static_cast<HGDIOBJ>(ui_font_)
+                                                                   : ::GetStockObject(DEFAULT_GUI_FONT));
+        ::SetBkMode(mem, TRANSPARENT);
+        const auto geo = tab_bar_layout();
+        const std::size_t cur = tabs_.empty() ? 0 : active_index();
+        const std::size_t other = split_view_ ? tab_index_for_pane(1 - active_pane_) : SIZE_MAX;
+        for (std::size_t i = 0; i < geo.size() && i < tabs_.size(); ++i) {
+            const auto& t = tabs_[i];
+            RECT r = geo[i].rc;
+            const bool is_active = i == cur;
+            const bool hovered = static_cast<int>(i) == tab_hover_idx_;
+            if (!is_active) {
+                r.top += dpi_scale(2);
+            }
+            {
+                GdiObjectGuard br(::CreateSolidBrush(is_active ? active_bg
+                                                               : (hovered ? hover_bg : inactive_bg)));
+                ::FillRect(mem, &r, static_cast<HBRUSH>(br.get()));
+                GdiObjectGuard pen(::CreatePen(PS_SOLID, 1, edge));
+                HGDIOBJ op = ::SelectObject(mem, pen.get());
+                ::MoveToEx(mem, r.right - 1, r.top, nullptr);
+                ::LineTo(mem, r.right - 1, r.bottom);
+                ::SelectObject(mem, op);
+            }
+            if (is_active || i == other) {
+                RECT bar_rc{r.left, r.top, r.right - 1, r.top + dpi_scale(3)};
+                GdiObjectGuard br(::CreateSolidBrush(is_active ? accent : RGB(0xF0, 0xC8, 0x90)));
+                ::FillRect(mem, &bar_rc, static_cast<HBRUSH>(br.get()));
+            }
+            // Save-state indicator: small floppy shape. Blue = saved, red = modified, grey = read-only.
+            const COLORREF ind = t.read_only ? RGB(0x9A, 0x9A, 0x9A)
+                                 : t.is_dirty() ? RGB(0xE0, 0x3C, 0x31)
+                                                : RGB(0x1E, 0x7A, 0xD8);
+            const int is = dpi_scale(12);
+            const int ix = r.left + dpi_scale(7);
+            const int iy = (r.top + r.bottom - is) / 2 + dpi_scale(1);
+            {
+                GdiObjectGuard br(::CreateSolidBrush(ind));
+                RECT ir{ix, iy, ix + is, iy + is};
+                ::FillRect(mem, &ir, static_cast<HBRUSH>(br.get()));
+                GdiObjectGuard wb(::CreateSolidBrush(RGB(0xFF, 0xFF, 0xFF)));
+                RECT label{ix + dpi_scale(3), iy + dpi_scale(2), ix + is - dpi_scale(3),
+                           iy + is / 2};
+                ::FillRect(mem, &label, static_cast<HBRUSH>(wb.get()));
+            }
+            ::SetTextColor(mem, is_active ? text_active : text_inactive);
+            RECT tr{ix + is + dpi_scale(6), r.top, geo[i].close_rc.left - dpi_scale(4), r.bottom};
+            const std::wstring title = t.tab_title();
+            ::DrawTextW(mem, title.c_str(), static_cast<int>(title.size()), &tr,
+                        DT_SINGLELINE | DT_VCENTER | DT_END_ELLIPSIS | DT_NOPREFIX);
+            // close button
+            const RECT& c = geo[i].close_rc;
+            const bool close_hot = hovered && tab_hover_close_;
+            if (close_hot) {
+                GdiObjectGuard br(::CreateSolidBrush(RGB(0xE8, 0x48, 0x3C)));
+                ::FillRect(mem, &c, static_cast<HBRUSH>(br.get()));
+            }
+            if (is_active || hovered) {
+                GdiObjectGuard pen(::CreatePen(PS_SOLID, std::max(1, dpi_scale(1)),
+                                               close_hot ? RGB(0xFF, 0xFF, 0xFF)
+                                                         : (dark ? RGB(0xC0, 0xC0, 0xC0)
+                                                                 : RGB(0x70, 0x70, 0x70))));
+                HGDIOBJ op = ::SelectObject(mem, pen.get());
+                const int p = dpi_scale(4);
+                ::MoveToEx(mem, c.left + p, c.top + p, nullptr);
+                ::LineTo(mem, c.right - p + 1, c.bottom - p + 1);
+                ::MoveToEx(mem, c.right - p, c.top + p, nullptr);
+                ::LineTo(mem, c.left + p - 1, c.bottom - p + 1);
+                ::SelectObject(mem, op);
+            }
+        }
+        {
+            GdiObjectGuard pen(::CreatePen(PS_SOLID, 1, edge));
+            HGDIOBJ op = ::SelectObject(mem, pen.get());
+            ::MoveToEx(mem, 0, h - 1, nullptr);
+            ::LineTo(mem, w, h - 1);
+            ::SelectObject(mem, op);
+        }
+        ::SelectObject(mem, old_font);
+        ::BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+        ::SelectObject(mem, old_bmp);
+        ::DeleteDC(mem);
+    }
+
+    static LRESULT CALLBACK tab_bar_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+        MainWindow* self = nullptr;
+        if (msg == WM_NCCREATE) {
+            const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+            self = static_cast<MainWindow*>(cs->lpCreateParams);
+            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+        } else {
+            self = reinterpret_cast<MainWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        }
+        if (self == nullptr) {
+            return ::DefWindowProcW(hwnd, msg, wp, lp);
+        }
+        const int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
+        const int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
+        switch (msg) {
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = ::BeginPaint(hwnd, &ps);
+            RECT rc{};
+            ::GetClientRect(hwnd, &rc);
+            self->paint_tab_bar(hdc, rc);
+            ::EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_MOUSEMOVE: {
+            if (!self->tab_tracking_mouse_) {
+                TRACKMOUSEEVENT tme{};
+                tme.cbSize = sizeof(tme);
+                tme.dwFlags = TME_LEAVE;
+                tme.hwndTrack = hwnd;
+                if (::TrackMouseEvent(&tme) != FALSE) {
+                    self->tab_tracking_mouse_ = true;
+                }
+            }
+            bool on_close = false;
+            const int hit = self->tab_hit_test(x, y, &on_close);
+            if (self->tab_drag_idx_ >= 0 && hit >= 0 && hit != self->tab_drag_idx_ &&
+                (wp & MK_LBUTTON) != 0) {
+                self->move_tab(static_cast<std::size_t>(self->tab_drag_idx_),
+                               static_cast<std::size_t>(hit));
+                self->tab_drag_idx_ = hit;
+            }
+            if (hit != self->tab_hover_idx_ || on_close != self->tab_hover_close_) {
+                if (hit != self->tab_hover_idx_ && self->tab_tooltip_ != nullptr) {
+                    ::SendMessageW(self->tab_tooltip_, TTM_POP, 0, 0);
+                }
+                self->tab_hover_idx_ = hit;
+                self->tab_hover_close_ = on_close;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+            }
+            return 0;
+        }
+        case WM_MOUSELEAVE:
+            self->tab_tracking_mouse_ = false;
+            self->tab_hover_idx_ = -1;
+            self->tab_hover_close_ = false;
+            ::InvalidateRect(hwnd, nullptr, FALSE);
+            return 0;
+        case WM_LBUTTONDOWN: {
+            bool on_close = false;
+            const int hit = self->tab_hit_test(x, y, &on_close);
+            if (hit >= 0 && !on_close) {
+                self->activate_tab(static_cast<std::size_t>(hit));
+                self->sync_tabs_ui();
+                self->tab_drag_idx_ = hit;
+                ::SetCapture(hwnd);
+            }
+            return 0;
+        }
+        case WM_LBUTTONUP: {
+            if (::GetCapture() == hwnd) {
+                ::ReleaseCapture();
+            }
+            const bool was_drag = self->tab_drag_idx_ >= 0;
+            self->tab_drag_idx_ = -1;
+            bool on_close = false;
+            const int hit = self->tab_hit_test(x, y, &on_close);
+            if (!was_drag && hit >= 0 && on_close) {
+                self->close_tab_at(static_cast<std::size_t>(hit), true);
+                self->sync_tabs_ui();
+            }
+            ::SetFocus(self->active_canvas());
+            return 0;
+        }
+        case WM_MBUTTONUP: {
+            const int hit = self->tab_hit_test(x, y, nullptr);
+            if (hit >= 0) {
+                self->close_tab_at(static_cast<std::size_t>(hit), true);
+                self->sync_tabs_ui();
+            }
+            return 0;
+        }
+        case WM_LBUTTONDBLCLK: {
+            const int hit = self->tab_hit_test(x, y, nullptr);
+            if (hit < 0) {
+                self->handle_command(kCmdFileNew);
+            }
+            return 0;
+        }
+        case WM_RBUTTONDOWN: {
+            const int hit = self->tab_hit_test(x, y, nullptr);
+            if (hit >= 0) {
+                self->activate_tab(static_cast<std::size_t>(hit));
+                self->sync_tabs_ui();
+            }
+            return 0;
+        }
+        case WM_CAPTURECHANGED:
+            self->tab_drag_idx_ = -1;
+            return 0;
+        case WM_NOTIFY: {
+            auto* nm = reinterpret_cast<NMHDR*>(lp);
+            if (nm->code == TTN_GETDISPINFOW) {
+                auto* di = reinterpret_cast<NMTTDISPINFOW*>(lp);
+                static std::wstring tip;
+                tip.clear();
+                if (self->tab_hover_idx_ >= 0 &&
+                    static_cast<std::size_t>(self->tab_hover_idx_) < self->tabs_.size()) {
+                    const auto& t = self->tabs_[static_cast<std::size_t>(self->tab_hover_idx_)];
+                    tip = t.path.empty() ? t.tab_title() : t.path.wstring();
+                }
+                di->lpszText = tip.data();
+                return 0;
+            }
+            break;
+        }
+        default:
+            break;
+        }
+        return ::DefWindowProcW(hwnd, msg, wp, lp);
+    }
+
+    void init_tab_tooltip() {
+        tab_tooltip_ = ::CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASSW, nullptr,
+                                         WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP, CW_USEDEFAULT,
+                                         CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, tab_hwnd_,
+                                         nullptr, hinst_, nullptr);
+        if (tab_tooltip_ == nullptr) {
+            return;
+        }
+        TOOLINFOW ti{};
+        ti.cbSize = sizeof(ti);
+        ti.uFlags = TTF_SUBCLASS | TTF_IDISHWND;
+        ti.hwnd = tab_hwnd_;
+        ti.uId = reinterpret_cast<UINT_PTR>(tab_hwnd_);
+        ti.lpszText = LPSTR_TEXTCALLBACKW;
+        ::SendMessageW(tab_tooltip_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&ti));
+    }
+
+    // ---------------------------------------------------------------- context menus
+    HMENU build_eol_popup() {
+        HMENU m = ::CreatePopupMenu();
+        menu_add(m, kCmdEolCrlf, L"Windows (CR LF)");
+        menu_add(m, kCmdEolLf, L"Unix (LF)");
+        menu_add(m, kCmdEolCr, L"Macintosh (CR)");
+        return m;
+    }
+
+    HMENU build_encoding_popup() {
+        HMENU m = ::CreatePopupMenu();
+        menu_add(m, kCmdEncAnsi, L"ANSI");
+        menu_add(m, kCmdEncAsUtf8, L"UTF-8");
+        menu_add(m, kCmdEncAsUtf8Bom, L"UTF-8-BOM");
+        menu_add(m, kCmdEncAsUtf16Be, L"UTF-16 BE BOM");
+        menu_add(m, kCmdEncAsUtf16Le, L"UTF-16 LE BOM");
+        menu_add(m, kCmdEncAsBig5, L"Big5 (繁體)");
+        menu_add(m, kCmdEncAsGbk, L"GBK (簡體)");
+        menu_add(m, kCmdEncAsShiftJis, L"Shift-JIS");
+        menu_add(m, kCmdEncAsWin1252, L"Windows-1252");
+        menu_sep(m);
+        menu_add(m, kCmdEncUtf8, L"轉換為 UTF-8");
+        menu_add(m, kCmdEncUtf8Bom, L"轉換為 UTF-8-BOM");
+        menu_add(m, kCmdEncUtf16Be, L"轉換為 UTF-16 BE BOM");
+        menu_add(m, kCmdEncUtf16Le, L"轉換為 UTF-16 LE BOM");
+        menu_add(m, kCmdEncBig5, L"轉換為 Big5");
+        menu_add(m, kCmdEncGbk, L"轉換為 GBK");
+        menu_add(m, kCmdEncShiftJis, L"轉換為 Shift-JIS");
+        menu_add(m, kCmdEncWin1252, L"轉換為 Windows-1252");
+        return m;
+    }
+
+    HMENU build_language_popup() {
+        HMENU m = ::CreatePopupMenu();
+        for (std::size_t i = 0; i < std::size(kLanguageTable); ++i) {
+            menu_add(m, kCmdLangBase + static_cast<UINT>(i), kLanguageTable[i].label);
+        }
+        return m;
+    }
+
+    void track_popup(HMENU m, POINT screen_pt) {
+        apply_menu_state(m);
+        ::TrackPopupMenu(m, TPM_RIGHTBUTTON, screen_pt.x, screen_pt.y, 0, hwnd_, nullptr);
+        ::DestroyMenu(m);
+    }
+
+    void show_toolbar_context_menu(POINT pt) {
+        HMENU m = ::CreatePopupMenu();
+        menu_add(m, kCmdViewToolbar, L"顯示工具列");
+        menu_add(m, kCmdViewToolbarLarge, L"大圖示");
+        track_popup(m, pt);
+    }
+
+    void show_sidebar_context_menu(POINT pt) {
+        POINT cpt = pt;
+        ::ScreenToClient(side_hwnd_, &cpt);
+        const LRESULT r = ::SendMessageW(side_hwnd_, LB_ITEMFROMPOINT, 0,
+                                         MAKELPARAM(static_cast<WORD>(cpt.x), static_cast<WORD>(cpt.y)));
+        if (HIWORD(r) == 0) {
+            ::SendMessageW(side_hwnd_, LB_SETCURSEL, LOWORD(r), 0);
+        }
+        HMENU m = ::CreatePopupMenu();
+        if (side_mode_ == SideMode::Workspace) {
+            menu_add(m, kCmdSideOpen, L"開啟");
+            menu_add(m, kCmdSideReveal, L"在檔案總管顯示");
+            menu_add(m, kCmdSideCopyPath, L"複製路徑");
+            menu_sep(m);
+        } else if (side_mode_ == SideMode::DocList) {
+            menu_add(m, kCmdSideOpen, L"切換到此文件");
+            menu_sep(m);
+        }
+        menu_add(m, kCmdSideRefresh, L"重新整理");
+        track_popup(m, pt);
+    }
+
+    std::optional<std::filesystem::path> sidebar_selected_path() const {
+        const LRESULT sel = ::SendMessageW(side_hwnd_, LB_GETCURSEL, 0, 0);
+        if (sel == LB_ERR || side_mode_ != SideMode::Workspace ||
+            static_cast<std::size_t>(sel) >= side_tree_rows_.size()) {
+            return std::nullopt;
+        }
+        return side_tree_rows_[static_cast<std::size_t>(sel)].path;
+    }
+
+    void show_results_context_menu(POINT pt) {
+        POINT cpt = pt;
+        ::ScreenToClient(bottom_hwnd_, &cpt);
+        const LRESULT r = ::SendMessageW(bottom_hwnd_, LB_ITEMFROMPOINT, 0,
+                                         MAKELPARAM(static_cast<WORD>(cpt.x), static_cast<WORD>(cpt.y)));
+        if (HIWORD(r) == 0) {
+            ::SendMessageW(bottom_hwnd_, LB_SETCURSEL, LOWORD(r), 0);
+        }
+        HMENU m = ::CreatePopupMenu();
+        menu_add(m, kCmdResCopy, L"複製");
+        menu_add(m, kCmdResCopyAll, L"全部複製");
+        menu_add(m, kCmdResClear, L"全部清除");
+        menu_sep(m);
+        menu_add(m, kCmdResOpen, L"開啟");
+        track_popup(m, pt);
+    }
+
+    std::wstring listbox_text(HWND lb, int idx) const {
+        const LRESULT len = ::SendMessageW(lb, LB_GETTEXTLEN, static_cast<WPARAM>(idx), 0);
+        if (len == LB_ERR) {
+            return {};
+        }
+        std::wstring s(static_cast<std::size_t>(len) + 1, L'\0');
+        ::SendMessageW(lb, LB_GETTEXT, static_cast<WPARAM>(idx), reinterpret_cast<LPARAM>(s.data()));
+        s.resize(static_cast<std::size_t>(len));
+        return s;
+    }
+
+    void open_result_hit(std::size_t idx) {
+        if (idx >= fif_hits_.size()) {
+            return;
+        }
+        const auto hit = fif_hits_[idx];
+        open_file_path(hit.path);
+        auto& tab = active_tab();
+        const std::size_t line =
+            std::min(hit.line > 0 ? (hit.line - 1) : 0, tab.buffer.line_count() - 1);
+        tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
+        tab.top_line = line > 3 ? (line - 3) : 0;
+        sync_tabs_ui();
+        ::SetFocus(active_canvas());
+    }
+
+    void handle_status_click(int part, bool right) {
+        POINT pt{};
+        ::GetCursorPos(&pt);
+        switch (part) {
+        case 0:
+            if (right) {
+                track_popup(build_language_popup(), pt);
+            }
+            break;
+        case 2:
+            if (!right) {
+                handle_command(kCmdSearchGotoLine);
+            }
+            break;
+        case 3:
+            track_popup(build_eol_popup(), pt);
+            break;
+        case 4:
+            track_popup(build_encoding_popup(), pt);
+            break;
+        case 5:
+            if (!right) {
+                overwrite_mode_ = !overwrite_mode_;
+                update_status_bar();
+            }
+            break;
+        default:
+            break;
+        }
+    }
+
+    /// Frame-level commands; returns false when the id belongs to the legacy handler.
+    bool handle_frame_command(UINT id) {
+        auto& tab = active_tab();
+        const std::size_t cur = active_index();
+        if (id >= kCmdLangBase && id < kCmdLangBase + std::size(kLanguageTable)) {
+            tab.language = kLanguageTable[id - kCmdLangBase].key;
+            sync_tabs_ui();
+            return true;
+        }
+        if (id >= kCmdRecentBase && id < kCmdRecentBase + kMaxRecentFiles) {
+            const std::size_t k = id - kCmdRecentBase;
+            if (k < settings_.recent_files.size()) {
+                const std::filesystem::path p(to_wide(settings_.recent_files[k]));
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(p, ec)) {
+                    open_file_path(p);
+                } else if (::MessageBoxW(hwnd_, (L"檔案不存在：\n" + p.wstring() +
+                                                 L"\n\n是否從清單中移除？").c_str(),
+                                         L"最近開啟的檔案", MB_YESNO | MB_ICONWARNING) == IDYES) {
+                    settings_.recent_files.erase(settings_.recent_files.begin() +
+                                                 static_cast<std::ptrdiff_t>(k));
+                    rebuild_recent_menu();
+                }
+            }
+            return true;
+        }
+        if (id >= kCmdWinDocBase && id < kCmdWinDocBase + kMaxWindowMenuDocs) {
+            activate_tab(id - kCmdWinDocBase);
+            sync_tabs_ui();
+            ::SetFocus(active_canvas());
+            return true;
+        }
+        if (id >= kCmdMacroBase && id < kCmdMacroBase + kMaxMacros) {
+            const std::size_t k = id - kCmdMacroBase;
+            if (k < settings_.macros.size()) {
+                const std::string& entry = settings_.macros[k];
+                const std::size_t tabpos = entry.find('\t');
+                if (tabpos != std::string::npos) {
+                    play_macro(split_macro(std::string_view{entry}.substr(tabpos + 1)));
+                }
+            }
+            return true;
+        }
+        if (is_pass2_stub(id)) {
+            // PASS2: implemented by the editor agent / dialogs module / core text APIs / hash
+            // module (see is_pass2_stub for the list). Intentionally a no-op in pass 1.
+            return true;
+        }
+        switch (id) {
+        case kCmdFileNew:
+            add_new_tab();
+            return true;
+        case kCmdFileSave:
+            save_tab_at(cur, false);
+            return true;
+        case kCmdFileSaveAs:
+            save_tab_at(cur, true);
+            return true;
+        case kCmdFileSaveAll:
+            for (std::size_t i = 0; i < tabs_.size(); ++i) {
+                if (tabs_[i].is_dirty() && !save_tab_at(i, false)) {
+                    break;
+                }
+            }
+            return true;
+        case kCmdFileReload:
+            reload_tab(cur, true);
+            return true;
+        case kCmdFileRename:
+            cmd_rename();
+            return true;
+        case kCmdFileCloseTab:
+            close_tab_at(cur, true);
+            sync_tabs_ui();
+            return true;
+        case kCmdFileCloseAll:
+            close_tabs_where([](std::size_t) { return true; });
+            return true;
+        case kCmdFileCloseOthers:
+            close_others_than(cur);
+            return true;
+        case kCmdFileCloseLeft:
+            close_tabs_where([cur](std::size_t k) { return k < cur; });
+            return true;
+        case kCmdFileCloseRight:
+            close_tabs_where([cur](std::size_t k) { return k > cur; });
+            return true;
+        case kCmdFileCloseUnchanged: {
+            for (std::size_t k = tabs_.size(); k-- > 0;) {
+                if (k < tabs_.size() && !tabs_[k].is_dirty()) {
+                    close_tab_at(k, false);
+                }
+            }
+            sync_tabs_ui();
+            return true;
+        }
+        case kCmdFileRecycle:
+            cmd_recycle();
+            return true;
+        case kCmdFilePrint:
+            print_active_tab();
+            return true;
+        case kCmdFileOpenFolder:
+        case kCmdRunExplorer:
+            open_in_explorer(tab.path);
+            return true;
+        case kCmdFileOpenCmd:
+            open_cmd_at(tab.path);
+            return true;
+        case kCmdFileCopyPath:
+            set_clipboard_utf8(path_utf8(tab.path));
+            return true;
+        case kCmdFileCopyName:
+            set_clipboard_utf8(path_utf8(tab.path.filename()));
+            return true;
+        case kCmdFileCopyDir:
+            set_clipboard_utf8(path_utf8(tab.path.parent_path()));
+            return true;
+        case kCmdFileRestoreClosed:
+            while (!closed_paths_.empty()) {
+                const auto p = closed_paths_.back();
+                closed_paths_.pop_back();
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(p, ec)) {
+                    open_file_path(p);
+                    break;
+                }
+            }
+            return true;
+        case kCmdFileOpenAllRecent: {
+            const auto list = settings_.recent_files;
+            for (const auto& s : list) {
+                const std::filesystem::path p(to_wide(s));
+                std::error_code ec;
+                if (std::filesystem::is_regular_file(p, ec)) {
+                    open_file_path(p);
+                }
+            }
+            return true;
+        }
+        case kCmdFileClearRecent:
+            settings_.recent_files.clear();
+            rebuild_recent_menu();
+            return true;
+        case kCmdFileExit:
+            ::PostMessageW(hwnd_, WM_CLOSE, 0, 0);
+            return true;
+        case kCmdEditInsertDateShort:
+            insert_date_time(false);
+            return true;
+        case kCmdEditInsertDateLong:
+            insert_date_time(true);
+            return true;
+        case kCmdEditToggleReadOnly:
+            tab.read_only = !tab.read_only;
+            sync_tabs_ui();
+            ::InvalidateRect(tab_hwnd_, nullptr, FALSE);
+            return true;
+        case kCmdEditClearReadOnlyAttr: {
+            const DWORD attrs = ::GetFileAttributesW(tab.path.c_str());
+            if (attrs != INVALID_FILE_ATTRIBUTES) {
+                ::SetFileAttributesW(tab.path.c_str(),
+                                     attrs & ~static_cast<DWORD>(FILE_ATTRIBUTE_READONLY));
+            }
+            tab.read_only = false;
+            sync_tabs_ui();
+            return true;
+        }
+        case kCmdEditJoinLines:
+            transform_document(textops::join_lines);
+            return true;
+        case kCmdEditTrimBoth:
+            transform_document(textops::trim_both);
+            return true;
+        case kCmdEditBeginEndSelect: {
+            const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
+            if (!begin_select_anchor_.has_value()) {
+                begin_select_anchor_ = sel.head;
+            } else {
+                tab.buffer.set_selections(
+                    {Sel::range(std::min(*begin_select_anchor_, tab.buffer.char_length()), sel.head)});
+                begin_select_anchor_.reset();
+                sync_tabs_ui();
+            }
+            return true;
+        }
+        case kCmdEditOpenFileAtCaret: {
+            std::string tok = selected_text_utf8();
+            if (tok.empty()) {
+                tok = token_at_caret(true);
+            }
+            if (tok.empty()) {
+                return true;
+            }
+            std::filesystem::path p(to_wide(tok));
+            if (p.is_relative() && !tab.path.empty()) {
+                p = tab.path.parent_path() / p;
+            }
+            std::error_code ec;
+            if (std::filesystem::is_regular_file(p, ec)) {
+                open_file_path(p);
+            } else {
+                ::MessageBoxW(hwnd_, (L"找不到檔案：\n" + p.wstring()).c_str(), L"開啟檔案",
+                              MB_ICONWARNING | MB_OK);
+            }
+            return true;
+        }
+        case kCmdEditSearchWeb: {
+            std::string q = selected_text_utf8();
+            if (q.empty()) {
+                q = token_at_caret(false);
+            }
+            std::string enc;
+            for (const char ch : q) {
+                const auto c = static_cast<unsigned char>(ch);
+                if (std::isalnum(c) != 0 || c == '-' || c == '_' || c == '.' || c == '~') {
+                    enc.push_back(ch);
+                } else {
+                    char buf[4]{};
+                    std::snprintf(buf, sizeof(buf), "%%%02X", static_cast<unsigned>(c));
+                    enc += buf;
+                }
+            }
+            const std::wstring url = L"https://www.google.com/search?q=" + to_wide(enc);
+            ::ShellExecuteW(hwnd_, L"open", url.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return true;
+        }
+        case kCmdSearchFindPrev:
+            run_find_next(false);
+            return true;
+        case kCmdSearchSelFindNext:
+            find_selected(true);
+            return true;
+        case kCmdSearchSelFindPrev:
+            find_selected(false);
+            return true;
+        case kCmdSearchIncremental:
+            show_incremental_bar(inc_bar_ == nullptr || ::IsWindowVisible(inc_bar_) == 0);
+            return true;
+        case kCmdIncNext:
+            incremental_search(true, false);
+            return true;
+        case kCmdIncPrev:
+            incremental_search(false, false);
+            return true;
+        case kCmdIncCase:
+            incremental_search(true, true);
+            return true;
+        case kCmdIncClose:
+            show_incremental_bar(false);
+            return true;
+        case kCmdSearchResults:
+        case kCmdViewBottomPanel:
+            show_bottom_panel_ = !show_bottom_panel_;
+            layout_children();
+            return true;
+        case kCmdSearchSelectBrackets:
+            select_between_brackets();
+            return true;
+        case kCmdBookmarkPrev:
+            bookmark_prev();
+            return true;
+        case kCmdBookmarkClear:
+            tab.bookmarks.clear();
+            invalidate_canvases();
+            return true;
+        case kCmdBookmarkCut:
+            set_clipboard_utf8(bookmarks::collect(tab.buffer, tab.bookmarks));
+            tab.buffer.apply_edits(bookmarks::deletions(tab.buffer, tab.bookmarks));
+            tab.bookmarks.clear();
+            sync_tabs_ui();
+            return true;
+        case kCmdBookmarkPasteReplace:
+            bookmark_paste_replace();
+            return true;
+        case kCmdBookmarkDelUnmarked:
+            tab.buffer.apply_edits(
+                bookmarks::deletions(tab.buffer, bookmarks::invert(tab.buffer, tab.bookmarks)));
+            tab.bookmarks.clear();
+            for (std::size_t l = 0; l < tab.buffer.line_count(); ++l) {
+                tab.bookmarks.insert(l);
+            }
+            sync_tabs_ui();
+            return true;
+        case kCmdViewAlwaysOnTop:
+            settings_.always_on_top = !settings_.always_on_top;
+            apply_always_on_top();
+            return true;
+        case kCmdViewFullScreen:
+            toggle_full_screen();
+            return true;
+        case kCmdViewPostIt:
+            toggle_post_it();
+            return true;
+        case kCmdViewDocList:
+            side_mode_ = (side_mode_ == SideMode::DocList) ? SideMode::None : SideMode::DocList;
+            refresh_sidebar();
+            layout_children();
+            return true;
+        case kCmdViewMoveOther:
+            move_to_other_view(false);
+            return true;
+        case kCmdViewCloneOther:
+            move_to_other_view(true);
+            return true;
+        case kCmdViewSyncV:
+            sync_v_ = !sync_v_;
+            reset_scroll_sync_baseline();
+            return true;
+        case kCmdViewSyncH:
+            sync_h_ = !sync_h_;
+            reset_scroll_sync_baseline();
+            return true;
+        case kCmdViewToolbar:
+            settings_.toolbar_visible = !settings_.toolbar_visible;
+            layout_children();
+            refresh_toolbar_tooltips();
+            return true;
+        case kCmdViewToolbarLarge:
+            settings_.toolbar_large = !settings_.toolbar_large;
+            layout_children();
+            refresh_toolbar_tooltips();
+            invalidate_toolbar();
+            return true;
+        case kCmdEncAsUtf8:
+            reinterpret_encoding(file_io::Encoding::Utf8);
+            return true;
+        case kCmdEncAsUtf8Bom:
+            reinterpret_encoding(file_io::Encoding::Utf8Bom);
+            return true;
+        case kCmdEncAsUtf16Be:
+            reinterpret_encoding(file_io::Encoding::Utf16Be);
+            return true;
+        case kCmdEncAsUtf16Le:
+            reinterpret_encoding(file_io::Encoding::Utf16Le);
+            return true;
+        case kCmdEncAsBig5:
+            reinterpret_encoding(file_io::Encoding::Big5);
+            return true;
+        case kCmdEncAsGbk:
+            reinterpret_encoding(file_io::Encoding::Gbk);
+            return true;
+        case kCmdEncAsShiftJis:
+            reinterpret_encoding(file_io::Encoding::ShiftJis);
+            return true;
+        case kCmdEncAsWin1252:
+            reinterpret_encoding(file_io::Encoding::Windows1252);
+            return true;
+        case kCmdMacroRecord:
+            if (macro_recording_) {
+                macro_recording_ = false;
+            } else {
+                macro_current_.clear();
+                macro_recording_ = true;
+            }
+            invalidate_toolbar();
+            return true;
+        case kCmdMacroStop:
+            macro_recording_ = false;
+            return true;
+        case kCmdMacroPlay:
+            play_macro(std::vector<std::string>(macro_current_));
+            return true;
+        case kCmdMacroSave:
+            save_current_macro();
+            return true;
+        case kCmdMacroRunMulti:
+            run_macro_multiple();
+            return true;
+        case kCmdRunRun:
+            cmd_run();
+            return true;
+        case kCmdRunBrowser:
+            ::ShellExecuteW(hwnd_, L"open", tab.path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+            return true;
+        case kCmdWinSortName:
+            sort_tabs(0);
+            return true;
+        case kCmdWinSortPath:
+            sort_tabs(1);
+            return true;
+        case kCmdWinSortType:
+            sort_tabs(2);
+            return true;
+        case kCmdNextDoc:
+        case kCmdPrevDoc:
+            if (tabs_.size() > 1) {
+                const std::size_t n = tabs_.size();
+                activate_tab(id == kCmdNextDoc ? (cur + 1) % n : (cur + n - 1) % n);
+                sync_tabs_ui();
+                ::SetFocus(active_canvas());
+            }
+            return true;
+        case kCmdSideOpen: {
+            const LRESULT sel = ::SendMessageW(side_hwnd_, LB_GETCURSEL, 0, 0);
+            if (sel == LB_ERR) {
+                return true;
+            }
+            const auto k = static_cast<std::size_t>(sel);
+            if (side_mode_ == SideMode::Workspace && k < side_tree_rows_.size()) {
+                const auto row = side_tree_rows_[k];
+                if (row.is_dir) {
+                    if (!workspace_expanded_.erase(row.path)) {
+                        workspace_expanded_.insert(row.path);
+                    }
+                    refresh_sidebar();
+                } else {
+                    open_file_path(row.path);
+                }
+            } else if (side_mode_ == SideMode::DocList && k < tabs_.size()) {
+                activate_tab(k);
+                sync_tabs_ui();
+            }
+            return true;
+        }
+        case kCmdSideReveal:
+            if (const auto p = sidebar_selected_path(); p.has_value()) {
+                open_in_explorer(*p);
+            }
+            return true;
+        case kCmdSideCopyPath:
+            if (const auto p = sidebar_selected_path(); p.has_value()) {
+                set_clipboard_utf8(path_utf8(*p));
+            }
+            return true;
+        case kCmdSideRefresh:
+            refresh_sidebar();
+            return true;
+        case kCmdResCopy: {
+            const LRESULT sel = ::SendMessageW(bottom_hwnd_, LB_GETCURSEL, 0, 0);
+            if (sel != LB_ERR) {
+                set_clipboard_utf8(to_utf8(listbox_text(bottom_hwnd_, static_cast<int>(sel))));
+            }
+            return true;
+        }
+        case kCmdResCopyAll: {
+            std::wstring all;
+            const LRESULT n = ::SendMessageW(bottom_hwnd_, LB_GETCOUNT, 0, 0);
+            for (int i = 0; i < static_cast<int>(n); ++i) {
+                all += listbox_text(bottom_hwnd_, i) + L"\r\n";
+            }
+            set_clipboard_utf8(to_utf8(all));
+            return true;
+        }
+        case kCmdResClear:
+            ::SendMessageW(bottom_hwnd_, LB_RESETCONTENT, 0, 0);
+            fif_hits_.clear();
+            return true;
+        case kCmdResOpen: {
+            const LRESULT sel = ::SendMessageW(bottom_hwnd_, LB_GETCURSEL, 0, 0);
+            if (sel != LB_ERR) {
+                open_result_hit(static_cast<std::size_t>(sel));
+            }
+            return true;
+        }
+        case kCmdHelpCmdLine:
+            ::MessageBoxW(hwnd_,
+                          L"用法：notedit.exe [選項] [檔案或資料夾 ...]\n\n"
+                          L"  檔案 ...            開啟一或多個檔案\n"
+                          L"  資料夾              以資料夾作為工作區開啟\n"
+                          L"  --new-instance      不交給已在執行的視窗，另開新執行個體\n"
+                          L"  --help, -h          顯示所有命令列工具說明\n"
+                          L"  --version, -v       顯示版本資訊\n"
+                          L"  --smoke-test        執行核心自我檢查並退出\n"
+                          L"  --install-shell     安裝檔案總管右鍵選單\n"
+                          L"  --uninstall-shell   移除檔案總管右鍵選單",
+                          L"命令列參數", MB_ICONINFORMATION | MB_OK);
+            return true;
+        case kCmdHelpAbout:
+            // PASS2: replace with the dialogs module's 關於 dialog.
+            ::MessageBoxW(hwnd_,
+                          L"NotEdit C++20\n以現代 C++20 與原生 Win32 API 撰寫的文字／十六進位編輯器。\n\n"
+                          L"介面與快捷鍵參考 Notepad++ 的配置；以 MIT 授權釋出。",
+                          L"關於 NotEdit", MB_ICONINFORMATION | MB_OK);
+            return true;
+        default:
+            return false;
+        }
+    }
+
     void handle_command(UINT id) {
+        if (tabs_.empty()) {
+            add_new_tab();
+        }
+        const bool dynamic = id >= kCmdLangBase && id < kCmdDynamicEnd;
+        if (!dynamic && !is_cmd_enabled(id) && !(id >= kCmdSpellSuggestBase && id <= kCmdSpellIgnore)) {
+            return;
+        }
+        if (macro_recording_ && !macro_playing_ && is_macro_recordable(id)) {
+            macro_current_.push_back("C" + std::to_string(id));
+        }
+        if (active_tab().read_only && is_macro_recordable(id) && id != kCmdEditCopy &&
+            id != kCmdEditSelectAll && id != kCmdSearchFindNext && id != kCmdSearchFindPrev &&
+            id != kCmdSearchSelFindNext && id != kCmdSearchSelFindPrev &&
+            id != kCmdSearchGotoBracket && id != kCmdSearchSelectBrackets &&
+            id != kCmdBookmarkToggle && id != kCmdBookmarkNext && id != kCmdBookmarkPrev &&
+            id != kCmdBookmarkCopy && id != kCmdBookmarkClear && id != kCmdBookmarkInvert &&
+            id != kCmdEditBeginEndSelect) {
+            ::MessageBeep(MB_ICONWARNING);
+            return;
+        }
+        if (!handle_frame_command(id)) {
+            handle_command_core(id);
+        }
+        if (side_mode_ == SideMode::DocList) {
+            refresh_sidebar();
+        }
+        invalidate_toolbar();
+    }
+
+    void handle_command_core(UINT id) {
         auto& tab = active_tab();
         switch (id) {
         case kCmdFileNew:
@@ -5743,6 +8992,35 @@ class MainWindow {
             case kMsgFifDone:
                 self->handle_fif_done();
                 return 0;
+            case kMsgCheckDisk:
+                self->check_disk_changes();
+                return 0;
+            case WM_SETFOCUS:
+                // Keep keyboard focus in the editor when the frame is (re)activated.
+                if (self->canvas_left_ != nullptr) {
+                    ::SetFocus(self->active_canvas());
+                }
+                return 0;
+            case WM_ACTIVATEAPP:
+                if (wp != FALSE) {
+                    ::PostMessageW(hwnd, kMsgCheckDisk, 0, 0);
+                }
+                break;
+            case WM_INITMENUPOPUP: {
+                auto* popup = reinterpret_cast<HMENU>(wp);
+                if (HIWORD(lp) != 0) {
+                    break; // system (window) menu: leave to DefWindowProc
+                }
+                if (popup == self->recent_menu_) {
+                    self->rebuild_recent_menu();
+                } else if (popup == self->window_menu_) {
+                    self->rebuild_window_menu();
+                } else if (popup == self->macro_menu_) {
+                    self->rebuild_macro_menu();
+                }
+                self->apply_menu_state(popup);
+                return 0;
+            }
             case WM_COPYDATA: {
                 const auto* cds = reinterpret_cast<const COPYDATASTRUCT*>(lp);
                 if (cds != nullptr && cds->dwData == 0x4E454454U && cds->lpData != nullptr &&
@@ -5794,11 +9072,23 @@ class MainWindow {
             case WM_COMMAND: {
                 const WORD id = LOWORD(wp);
                 const WORD code = HIWORD(wp);
+                if (id == kIdIncEdit) {
+                    if (code == EN_CHANGE) {
+                        self->incremental_search(true, true);
+                    }
+                    return 0;
+                }
                 if (id == kIdSidebar) {
                     const LRESULT sel = ::SendMessageW(self->side_hwnd_, LB_GETCURSEL, 0, 0);
                     if (sel != LB_ERR) {
                         const auto idx = static_cast<std::size_t>(sel);
-                        if (self->side_mode_ == SideMode::Workspace &&
+                        if (self->side_mode_ == SideMode::DocList) {
+                            if (code == LBN_SELCHANGE && idx < self->tabs_.size() &&
+                                idx != self->active_index()) {
+                                self->activate_tab(idx);
+                                self->sync_tabs_ui();
+                            }
+                        } else if (self->side_mode_ == SideMode::Workspace &&
                             idx < self->side_tree_rows_.size()) {
                             const auto row = self->side_tree_rows_[idx];
                             if (row.is_dir && code == LBN_SELCHANGE) {
@@ -5824,15 +9114,8 @@ class MainWindow {
                 }
                 if (id == kIdBottomList && code == LBN_DBLCLK) {
                     const LRESULT sel = ::SendMessageW(self->bottom_hwnd_, LB_GETCURSEL, 0, 0);
-                    if (sel != LB_ERR && static_cast<std::size_t>(sel) < self->fif_hits_.size()) {
-                        const auto& hit = self->fif_hits_[static_cast<std::size_t>(sel)];
-                        self->open_file_path(hit.path);
-                        auto& tab = self->active_tab();
-                        const std::size_t line = hit.line > 0 ? (hit.line - 1) : 0;
-                        tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
-                        tab.top_line = line > 3 ? (line - 3) : 0;
-                        self->sync_tabs_ui();
-                        ::SetFocus(self->active_canvas());
+                    if (sel != LB_ERR) {
+                        self->open_result_hit(static_cast<std::size_t>(sel));
                     }
                     return 0;
                 }
@@ -5848,24 +9131,37 @@ class MainWindow {
                 }
                 if (target == self->canvas_left_ || target == self->canvas_right_) {
                     self->active_pane_ = (target == self->canvas_right_) ? 1 : 0;
+                    if (pt.x == -1 && pt.y == -1) {
+                        ::GetCursorPos(&pt);
+                    }
                     self->show_editor_context_menu(pt);
                     return 0;
+                }
+                if (target == self->toolbar_hwnd_) {
+                    self->show_toolbar_context_menu(pt);
+                    return 0;
+                }
+                if (target == self->side_hwnd_) {
+                    self->show_sidebar_context_menu(pt);
+                    return 0;
+                }
+                if (target == self->bottom_hwnd_) {
+                    self->show_results_context_menu(pt);
+                    return 0;
+                }
+                if (target == self->status_hwnd_) {
+                    return 0; // handled through NM_RCLICK
                 }
                 break;
             }
             case WM_NOTIFY: {
                 const auto* nm = reinterpret_cast<const NMHDR*>(lp);
-                if (nm->idFrom == kIdTabCtrl && nm->code == TCN_SELCHANGE) {
-                    const int idx = TabCtrl_GetCurSel(self->tab_hwnd_);
-                    if (idx >= 0 && static_cast<std::size_t>(idx) < self->tabs_.size()) {
-                        if (self->split_view_ && self->active_pane_ == 1) {
-                            self->right_tab_idx_ = static_cast<std::size_t>(idx);
-                        } else {
-                            self->active_idx_ = static_cast<std::size_t>(idx);
-                        }
-                        self->sync_tabs_ui();
-                        ::SetFocus(self->active_canvas());
-                    }
+                if (nm->hwndFrom == self->status_hwnd_ &&
+                    (nm->code == NM_DBLCLK || nm->code == NM_RCLICK)) {
+                    const auto* mouse = reinterpret_cast<const NMMOUSE*>(lp);
+                    self->handle_status_click(static_cast<int>(mouse->dwItemSpec),
+                                              nm->code == NM_RCLICK);
+                    return TRUE;
                 }
                 return 0;
             }
@@ -5898,6 +9194,10 @@ class MainWindow {
                 }
                 return 0;
             case WM_CLOSE:
+                if (!self->confirm_close_all_dirty()) {
+                    return 0;
+                }
+                self->save_settings_now();
                 self->save_session_on_exit();
                 ::DestroyWindow(hwnd);
                 return 0;
@@ -6319,6 +9619,41 @@ class MainWindow {
     std::size_t spell_ctx_start_{0};
     std::size_t spell_ctx_end_{0};
     std::vector<std::string> spell_ctx_suggestions_{};
+
+    // --- frame agent members ---
+    HMENU recent_menu_{nullptr};
+    HMENU macro_menu_{nullptr};
+    HMENU window_menu_{nullptr};
+    HMENU lang_menu_{nullptr};
+    std::vector<std::filesystem::path> closed_paths_{};
+    int untitled_counter_{0};
+    bool checking_disk_{false};
+    std::optional<std::size_t> begin_select_anchor_{};
+    bool full_screen_{false};
+    bool post_it_{false};
+    WINDOWPLACEMENT saved_placement_{};
+    LONG_PTR saved_style_{0};
+    bool sync_v_{false};
+    bool sync_h_{false};
+    std::size_t sync_last_top_[2]{0, 0};
+    std::size_t sync_last_left_[2]{0, 0};
+    // tab bar
+    int tab_hover_idx_{-1};
+    bool tab_hover_close_{false};
+    int tab_drag_idx_{-1};
+    bool tab_tracking_mouse_{false};
+    HWND tab_tooltip_{nullptr};
+    int tab_tooltip_idx_{-1};
+    // incremental search bar
+    HWND inc_bar_{nullptr};
+    HWND inc_edit_{nullptr};
+    HWND inc_case_{nullptr};
+    HWND inc_status_{nullptr};
+    // macro recording: steps "C<id>" command, "K<vk>,<mods>" key, "T<code unit>" char
+    bool macro_recording_{false};
+    bool macro_playing_{false};
+    std::vector<std::string> macro_current_{};
+    std::wstring last_run_cmd_{};
 };
 
 } // namespace

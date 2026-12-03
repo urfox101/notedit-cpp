@@ -21,6 +21,14 @@ struct Settings {
     std::map<std::string, std::string> theme_dark{};
     std::map<std::string, std::string> keys{};
     std::vector<std::string> recent_files{};
+    // Frame (Notepad++-style shell) preferences. All optional in JSON.
+    bool toolbar_visible{true};
+    bool toolbar_large{false};
+    bool always_on_top{false};
+    /// Most recent first; entries of 執行… (F5).
+    std::vector<std::string> run_history{};
+    /// Saved macros, each encoded as "<name>\t<steps>".
+    std::vector<std::string> macros{};
 
     /// Serializes settings to formatted JSON.
     std::string to_json() const;
