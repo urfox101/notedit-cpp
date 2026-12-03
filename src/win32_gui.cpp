@@ -8,6 +8,7 @@
 #include "notedit/buffer.hpp"
 #include "notedit/file_io.hpp"
 #include "notedit/fmt.hpp"
+#include "notedit/hash.hpp"
 #include "notedit/hex.hpp"
 #include "notedit/highlight.hpp"
 #include "notedit/preview.hpp"
@@ -597,6 +598,251 @@ struct DocumentTab {
     }
 };
 
+bool copy_wide_to_clipboard(HWND owner, const std::wstring& text) {
+    if (::OpenClipboard(owner) == FALSE) {
+        return false;
+    }
+    ::EmptyClipboard();
+    const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
+    bool ok = false;
+    if (mem != nullptr) {
+        if (void* p = ::GlobalLock(mem); p != nullptr) {
+            std::memcpy(p, text.c_str(), bytes);
+            ::GlobalUnlock(mem);
+            ok = ::SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+        }
+        if (!ok) {
+            ::GlobalFree(mem);
+        }
+    }
+    ::CloseClipboard();
+    return ok;
+}
+
+/// 工具 → MD5/SHA-1/SHA-256/SHA-512 → 產生… / 從檔案產生…
+/// Text mode: input box (pre-filled with the selection) -> digest, optional 逐行處理.
+/// File mode: 選擇檔案… picks files and lists "digest  path" lines.
+void show_hash_dialog(HWND parent, hash::Algorithm algo, const std::wstring& initial,
+                      bool file_mode) {
+    struct HashDlg {
+        hash::Algorithm algo{};
+        bool file_mode{false};
+        HWND input{nullptr};
+        HWND per_line{nullptr};
+        HWND output{nullptr};
+        bool done{false};
+    };
+    constexpr WORD kIdInput = 101;
+    constexpr WORD kIdPerLine = 102;
+    constexpr WORD kIdCopy = 103;
+    constexpr WORD kIdPick = 104;
+    HashDlg st;
+    st.algo = algo;
+    st.file_mode = file_mode;
+
+    static const auto recompute = [](HashDlg& d) {
+        const int len = ::GetWindowTextLengthW(d.input);
+        std::wstring in(static_cast<std::size_t>(len) + 1, L'\0');
+        ::GetWindowTextW(d.input, in.data(), len + 1);
+        in.resize(static_cast<std::size_t>(len));
+        std::wstring out;
+        if (::SendMessageW(d.per_line, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+            std::size_t p = 0;
+            while (p <= in.size()) {
+                std::size_t nl = in.find(L"\r\n", p);
+                const std::wstring line = in.substr(p, nl == std::wstring::npos ? nl : nl - p);
+                if (!line.empty()) {
+                    out += to_wide(hash::hex_digest(d.algo, std::string_view(to_utf8(line))));
+                }
+                out += L"\r\n";
+                if (nl == std::wstring::npos) {
+                    break;
+                }
+                p = nl + 2;
+            }
+        } else {
+            out = to_wide(hash::hex_digest(d.algo, std::string_view(to_utf8(in))));
+        }
+        ::SetWindowTextW(d.output, out.c_str());
+    };
+    static const auto pick_files = [](HWND owner, HashDlg& d) {
+        std::wstring buf(32768, L'\0');
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = L"所有檔案 (*.*)\0*.*\0";
+        ofn.lpstrFile = buf.data();
+        ofn.nMaxFile = static_cast<DWORD>(buf.size());
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+        if (::GetOpenFileNameW(&ofn) == FALSE) {
+            return;
+        }
+        std::vector<std::filesystem::path> files;
+        const std::wstring first(buf.c_str());
+        const wchar_t* p = buf.c_str() + first.size() + 1;
+        if (*p == L'\0') {
+            files.emplace_back(first);
+        } else {
+            while (*p != L'\0') {
+                const std::wstring name(p);
+                files.push_back(std::filesystem::path(first) / name);
+                p += name.size() + 1;
+            }
+        }
+        std::wstring list;
+        std::wstring out;
+        ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
+        for (const auto& f : files) {
+            list += f.wstring() + L"\r\n";
+            try {
+                out += to_wide(hash::hex_digest_file(d.algo, f)) + L"  " + f.filename().wstring();
+            } catch (const std::exception& e) {
+                out += L"(無法讀取: " + to_wide(e.what()) + L")  " + f.filename().wstring();
+            }
+            out += L"\r\n";
+        }
+        ::SetWindowTextW(d.input, list.c_str());
+        ::SetWindowTextW(d.output, out.c_str());
+    };
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+        auto* d = reinterpret_cast<HashDlg*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            d = static_cast<HashDlg*>(reinterpret_cast<const CREATESTRUCTW*>(lp)->lpCreateParams);
+            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(d));
+        }
+        if (d != nullptr && msg == WM_COMMAND) {
+            const WORD id = LOWORD(wp);
+            if (id == kIdInput && HIWORD(wp) == EN_CHANGE && !d->file_mode) {
+                recompute(*d);
+            } else if (id == kIdPerLine) {
+                recompute(*d);
+            } else if (id == kIdPick) {
+                pick_files(hwnd, *d);
+            } else if (id == kIdCopy) {
+                const int len = ::GetWindowTextLengthW(d->output);
+                std::wstring s(static_cast<std::size_t>(len) + 1, L'\0');
+                ::GetWindowTextW(d->output, s.data(), len + 1);
+                s.resize(static_cast<std::size_t>(len));
+                while (!s.empty() && (s.back() == L'\n' || s.back() == L'\r')) {
+                    s.pop_back();
+                }
+                copy_wide_to_clipboard(hwnd, s);
+            } else if (id == IDCANCEL) {
+                ::DestroyWindow(hwnd);
+            }
+            return 0;
+        }
+        if (msg == WM_CLOSE) {
+            ::DestroyWindow(hwnd);
+            return 0;
+        }
+        if (msg == WM_DESTROY && d != nullptr) {
+            d->done = true;
+        }
+        return ::DefWindowProcW(hwnd, msg, wp, lp);
+    };
+    wc.hInstance = ::GetModuleHandleW(nullptr);
+    wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.lpszClassName = L"NotEditHashDlg";
+    ::RegisterClassExW(&wc);
+
+    const UINT dpi = ::GetDpiForWindow(parent);
+    const auto S = [dpi](int v) { return ::MulDiv(v, static_cast<int>(dpi == 0 ? 96 : dpi), 96); };
+    RECT prc{};
+    ::GetWindowRect(parent, &prc);
+    const int w = S(620);
+    const int h = S(440);
+    const int x = prc.left + (prc.right - prc.left - w) / 2;
+    const int y = prc.top + (prc.bottom - prc.top - h) / 2;
+    const std::wstring name = to_wide(hash::algorithm_name(algo));
+    const std::wstring title = name + (file_mode ? L" - 從檔案產生" : L" - 產生");
+    HWND dlg = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"NotEditHashDlg", title.c_str(),
+                                 WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, w, h,
+                                 parent, nullptr, wc.hInstance, &st);
+    if (dlg == nullptr) {
+        return;
+    }
+    NONCLIENTMETRICSW ncm{};
+    ncm.cbSize = sizeof(ncm);
+    ::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi);
+    HFONT font = ::CreateFontIndirectW(&ncm.lfMessageFont);
+    HFONT mono = ::CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                               FIXED_PITCH | FF_MODERN, L"Consolas");
+    RECT cr{};
+    ::GetClientRect(dlg, &cr);
+    const int m = S(12);
+    const int cw = cr.right - 2 * m;
+    std::vector<HWND> ctrls;
+    const auto mk = [&](const wchar_t* cls, const wchar_t* text, DWORD style, DWORD ex, int cx,
+                        int cy, int ww, int hh, WORD id) {
+        HWND c = ::CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, cx, cy, ww, hh, dlg,
+                                   reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)), wc.hInstance,
+                                   nullptr);
+        ::SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        ctrls.push_back(c);
+        return c;
+    };
+    int cy = m;
+    if (file_mode) {
+        mk(L"BUTTON", L"選擇檔案(&F)...", WS_TABSTOP | BS_PUSHBUTTON, 0, m, cy, S(130), S(26), kIdPick);
+        cy += S(34);
+    }
+    mk(L"STATIC", file_mode ? L"檔案：" : L"要計算的文字：", 0, 0, m, cy, cw, S(18), 0);
+    cy += S(20);
+    const int in_h = S(120);
+    st.input = mk(L"EDIT", initial.c_str(),
+                  WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN |
+                      (file_mode ? ES_READONLY : 0U),
+                  WS_EX_CLIENTEDGE, m, cy, cw, file_mode ? S(80) : in_h, kIdInput);
+    cy += (file_mode ? S(80) : in_h) + S(6);
+    st.per_line = mk(L"BUTTON", L"逐行處理(&L)", WS_TABSTOP | BS_AUTOCHECKBOX, 0, m, cy, S(200), S(22),
+                     kIdPerLine);
+    if (file_mode) {
+        ::ShowWindow(st.per_line, SW_HIDE);
+    }
+    cy += S(28);
+    mk(L"STATIC", L"雜湊值：", 0, 0, m, cy, cw, S(18), 0);
+    cy += S(20);
+    const int btn_h = S(28);
+    const int out_h = cr.bottom - cy - btn_h - 2 * m;
+    st.output = mk(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY,
+                   WS_EX_CLIENTEDGE, m, cy, cw, out_h, 0);
+    ::SendMessageW(st.output, WM_SETFONT, reinterpret_cast<WPARAM>(mono), TRUE);
+    const int by = cr.bottom - m - btn_h;
+    mk(L"BUTTON", L"複製(&C)", WS_TABSTOP | BS_PUSHBUTTON, 0, cr.right - m - S(190), by, S(90),
+       btn_h, kIdCopy);
+    mk(L"BUTTON", L"關閉", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, cr.right - m - S(90), by, S(90), btn_h,
+       IDCANCEL);
+    if (!file_mode) {
+        recompute(st);
+    }
+    ::EnableWindow(parent, FALSE);
+    ::SetFocus(file_mode ? ctrls.front() : st.input);
+    MSG msg{};
+    while (!st.done && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            ::DestroyWindow(dlg);
+            continue;
+        }
+        if (::IsDialogMessageW(dlg, &msg) == FALSE) {
+            ::TranslateMessage(&msg);
+            ::DispatchMessageW(&msg);
+        }
+    }
+    ::EnableWindow(parent, TRUE);
+    ::SetActiveWindow(parent);
+    ::DeleteObject(font);
+    ::DeleteObject(mono);
+    if (msg.message == WM_QUIT) {
+        ::PostQuitMessage(static_cast<int>(msg.wParam));
+    }
+}
 std::optional<std::wstring> prompt_text_input(HWND parent, const std::wstring& title,
                                               const std::wstring& label,
                                               const std::wstring& initial) {
@@ -5526,6 +5772,34 @@ class MainWindow {
         return reinterpret_cast<LRESULT>(is_panel ? panel_bg_brush_ : frame_bg_brush_);
     }
 
+    // ---------------------------------------------------------------- hash tools
+    void run_hash_command(UINT id) {
+        static constexpr hash::Algorithm kAlgos[] = {hash::Algorithm::Md5, hash::Algorithm::Sha1,
+                                                     hash::Algorithm::Sha256,
+                                                     hash::Algorithm::Sha512};
+        const UINT k = id - kCmdHashMd5Gen;
+        const hash::Algorithm algo = kAlgos[k / 3];
+        const UINT op = k % 3;  // 0 產生…, 1 從檔案產生…, 2 複製到剪貼簿
+        const std::string sel = tabs_.empty() || active_tab().hex_mode ? std::string{}
+                                                                       : selected_text_utf8();
+        if (op == 0) {
+            show_hash_dialog(hwnd_, algo, to_wide(sel), false);
+        } else if (op == 1) {
+            show_hash_dialog(hwnd_, algo, L"", true);
+        } else {
+            if (sel.empty()) {
+                ::MessageBeep(MB_ICONWARNING);
+                return;
+            }
+            const std::string digest = hash::hex_digest(algo, std::string_view(sel));
+            set_clipboard_utf8(digest);
+            const std::wstring msg = to_wide(hash::algorithm_name(algo)) + L" 已複製到剪貼簿: " +
+                                     to_wide(digest);
+            ::SendMessageW(status_hwnd_, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(msg.c_str()));
+        }
+        ::SetFocus(active_canvas());
+    }
+
     // ---------------------------------------------------------------- document map
     void create_doc_map() {
         if (!doc_map_.create(hwnd_, hinst_)) {
@@ -5635,6 +5909,10 @@ class MainWindow {
         }
         if (id >= kCmdThemeBase && id < kCmdThemeBase + static_cast<UINT>(editor_theme_count())) {
             apply_theme(static_cast<int>(id - kCmdThemeBase));
+            return true;
+        }
+        if (id >= kCmdHashMd5Gen && id <= kCmdHashSha512Copy) {
+            run_hash_command(id);
             return true;
         }
         if (id >= kCmdEditStyle1 && id <= kCmdEditStyle5) {
