@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <set>
 #include <string>
 #include <utility>
@@ -156,5 +157,49 @@ struct EditorDocState {
 
 /// Leading whitespace of a line.
 std::string_view leading_ws(std::string_view line) noexcept;
+
+/// Notepad++-style "文件地圖" (document map): a miniature of the document with a viewport box.
+/// Self-contained child window; the host supplies data through callbacks and docks it.
+class DocumentMapView {
+  public:
+    struct Source {
+        std::function<std::size_t()> line_count{};
+        /// UTF-8 line text without the newline.
+        std::function<std::string(std::size_t line)> line_text{};
+        /// Optional syntax tokens for a line (byte offsets into line_text).
+        std::function<std::vector<highlight::Token>(std::size_t line, std::string_view text)>
+            line_tokens{};
+        std::function<std::size_t()> first_visible_line{};
+        std::function<std::size_t()> visible_line_count{};
+        /// Called on click/drag with the line that should become the editor's first visible line.
+        std::function<void(std::size_t top_line)> scroll_to{};
+    };
+
+    DocumentMapView() = default;
+    DocumentMapView(const DocumentMapView&) = delete;
+    DocumentMapView& operator=(const DocumentMapView&) = delete;
+    ~DocumentMapView();
+
+    /// Creates the child window (initially visible, zero-size until the host moves it).
+    bool create(HWND parent, HINSTANCE hinst);
+    HWND hwnd() const noexcept { return hwnd_; }
+    void set_source(Source src) { src_ = std::move(src); }
+    /// Copies the colours used for background, text tokens and the viewport box.
+    void set_colors(const EditorChromeColors& colors) { colors_ = colors; }
+    /// Repaints (call after edits, scrolling or theme changes).
+    void refresh() const noexcept;
+
+  private:
+    static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp);
+    void paint(HDC hdc, const RECT& rc) const;
+    std::size_t map_first_line(int height) const;
+    void scroll_from_y(int y);
+    int row_h() const noexcept;
+
+    HWND hwnd_{nullptr};
+    Source src_{};
+    EditorChromeColors colors_{};
+    bool dragging_{false};
+};
 
 }  // namespace notedit::editor

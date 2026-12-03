@@ -2,6 +2,7 @@
 
 #include "notedit/win32_editor_view.hpp"
 
+#include <algorithm>
 #include <functional>
 #include <string_view>
 
@@ -235,6 +236,237 @@ std::string_view leading_ws(std::string_view line) noexcept {
         ++i;
     }
     return line.substr(0, i);
+}
+
+// ===================== DocumentMapView =====================
+
+namespace {
+constexpr const wchar_t* kDocMapClass = L"NotEditDocumentMap";
+
+COLORREF to_cref(highlight::Rgb c) noexcept { return RGB(c.r, c.g, c.b); }
+
+COLORREF token_color(const EditorChromeColors& c, highlight::TokenKind k) noexcept {
+    const auto& p = c.palette;
+    switch (k) {
+    case highlight::TokenKind::Keyword:
+        return to_cref(p.keyword);
+    case highlight::TokenKind::Type:
+        return to_cref(p.type);
+    case highlight::TokenKind::String:
+        return to_cref(p.string_lit);
+    case highlight::TokenKind::Comment:
+        return to_cref(p.comment);
+    case highlight::TokenKind::Number:
+        return to_cref(p.number);
+    case highlight::TokenKind::Preprocessor:
+        return to_cref(p.preprocessor);
+    case highlight::TokenKind::Operator:
+        return to_cref(p.op);
+    default:
+        return to_cref(p.plain);
+    }
+}
+}  // namespace
+
+DocumentMapView::~DocumentMapView() {
+    if (hwnd_ != nullptr && ::IsWindow(hwnd_) != FALSE) {
+        ::SetWindowLongPtrW(hwnd_, GWLP_USERDATA, 0);
+        ::DestroyWindow(hwnd_);
+    }
+}
+
+bool DocumentMapView::create(HWND parent, HINSTANCE hinst) {
+    static bool registered = false;
+    if (!registered) {
+        WNDCLASSEXW wc{};
+        wc.cbSize = sizeof(wc);
+        wc.lpfnWndProc = &DocumentMapView::wnd_proc;
+        wc.hInstance = hinst;
+        wc.hCursor = ::LoadCursorW(nullptr, reinterpret_cast<LPCWSTR>(IDC_ARROW));
+        wc.lpszClassName = kDocMapClass;
+        registered = ::RegisterClassExW(&wc) != 0;
+    }
+    if (colors_.palette.background.r == 0 && colors_.palette.background.g == 0 &&
+        colors_.palette.background.b == 0 && colors_.selection == 0) {
+        colors_ = theme_at(0).colors;
+    }
+    hwnd_ = ::CreateWindowExW(0, kDocMapClass, L"文件地圖", WS_CHILD | WS_VISIBLE, 0, 0, 0, 0,
+                              parent, nullptr, hinst, this);
+    return hwnd_ != nullptr;
+}
+
+void DocumentMapView::refresh() const noexcept {
+    if (hwnd_ != nullptr) {
+        ::InvalidateRect(hwnd_, nullptr, FALSE);
+    }
+}
+
+int DocumentMapView::row_h() const noexcept {
+    const int dpi = hwnd_ != nullptr ? static_cast<int>(::GetDpiForWindow(hwnd_)) : 96;
+    return std::max(2, ::MulDiv(3, dpi, 96));
+}
+
+std::size_t DocumentMapView::map_first_line(int height) const {
+    if (!src_.line_count || !src_.first_visible_line || !src_.visible_line_count) {
+        return 0;
+    }
+    const std::size_t total = src_.line_count();
+    const std::size_t map_rows = static_cast<std::size_t>(std::max(1, height / row_h()));
+    if (total <= map_rows) {
+        return 0;
+    }
+    const std::size_t first = src_.first_visible_line();
+    const std::size_t vis = src_.visible_line_count();
+    const std::size_t scroll_range = total > vis ? total - vis : 1;
+    const double frac = std::min(1.0, static_cast<double>(first) / static_cast<double>(scroll_range));
+    return static_cast<std::size_t>(frac * static_cast<double>(total - map_rows));
+}
+
+void DocumentMapView::scroll_from_y(int y) {
+    if (!src_.scroll_to || !src_.line_count || !src_.visible_line_count) {
+        return;
+    }
+    RECT rc{};
+    ::GetClientRect(hwnd_, &rc);
+    const std::size_t total = src_.line_count();
+    const std::size_t vis = src_.visible_line_count();
+    const std::size_t line =
+        map_first_line(rc.bottom) + static_cast<std::size_t>(std::max(0, y) / row_h());
+    std::size_t top = line > vis / 2 ? line - vis / 2 : 0;
+    if (total > vis) {
+        top = std::min(top, total - vis);
+    } else {
+        top = 0;
+    }
+    src_.scroll_to(top);
+    refresh();
+}
+
+void DocumentMapView::paint(HDC hdc, const RECT& rc) const {
+    const int w = rc.right - rc.left;
+    const int h = rc.bottom - rc.top;
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    HDC mem = ::CreateCompatibleDC(hdc);
+    HBITMAP bmp = ::CreateCompatibleBitmap(hdc, w, h);
+    HGDIOBJ old_bmp = ::SelectObject(mem, bmp);
+    HBRUSH bg = ::CreateSolidBrush(to_cref(colors_.palette.background));
+    ::FillRect(mem, &rc, bg);
+    ::DeleteObject(bg);
+
+    if (src_.line_count && src_.line_text) {
+        const int rh = row_h();
+        const std::size_t total = src_.line_count();
+        const std::size_t first = map_first_line(h);
+        const int cell = std::max(1, rh / 2);
+        for (int r = 0; r * rh < h; ++r) {
+            const std::size_t line = first + static_cast<std::size_t>(r);
+            if (line >= total) {
+                break;
+            }
+            const std::string text = src_.line_text(line);
+            std::vector<highlight::Token> toks;
+            if (src_.line_tokens) {
+                toks = src_.line_tokens(line, text);
+            }
+            std::size_t ti = 0;
+            int col = 0;
+            for (std::size_t b = 0; b < text.size(); ++b) {
+                const auto c = static_cast<unsigned char>(text[b]);
+                if (c == '\t') {
+                    col = (col / 4 + 1) * 4;
+                    continue;
+                }
+                if ((c & 0xC0U) == 0x80U) {
+                    continue;  // UTF-8 continuation byte
+                }
+                const int x = 2 + col * cell;
+                ++col;
+                if (c == ' ' || x >= w) {
+                    continue;
+                }
+                while (ti < toks.size() && toks[ti].start + toks[ti].length <= b) {
+                    ++ti;
+                }
+                const highlight::TokenKind kind =
+                    (ti < toks.size() && toks[ti].start <= b) ? toks[ti].kind
+                                                              : highlight::TokenKind::Plain;
+                const RECT cr{x, r * rh, x + cell, r * rh + rh - 1};
+                ::SetDCBrushColor(mem, token_color(colors_, kind));
+                ::FillRect(mem, &cr, static_cast<HBRUSH>(::GetStockObject(DC_BRUSH)));
+            }
+        }
+        if (src_.first_visible_line && src_.visible_line_count) {
+            const std::size_t fv = src_.first_visible_line();
+            const std::size_t vis = src_.visible_line_count();
+            const int y0 = static_cast<int>((static_cast<std::ptrdiff_t>(fv) -
+                                             static_cast<std::ptrdiff_t>(first)) *
+                                            rh);
+            const int y1 = y0 + static_cast<int>(vis) * rh;
+            const RECT vr{0, std::max(0, y0), w, std::min(h, y1)};
+            HBRUSH fb = ::CreateSolidBrush(colors_.selection);
+            RECT t = vr;
+            for (int i = 0; i < 2; ++i) {
+                ::FrameRect(mem, &t, fb);
+                ::InflateRect(&t, -1, -1);
+            }
+            ::DeleteObject(fb);
+        }
+    }
+
+    ::BitBlt(hdc, 0, 0, w, h, mem, 0, 0, SRCCOPY);
+    ::SelectObject(mem, old_bmp);
+    ::DeleteObject(bmp);
+    ::DeleteDC(mem);
+}
+
+LRESULT CALLBACK DocumentMapView::wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+    DocumentMapView* self = nullptr;
+    if (msg == WM_NCCREATE) {
+        const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
+        self = static_cast<DocumentMapView*>(cs->lpCreateParams);
+        ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(self));
+    } else {
+        self = reinterpret_cast<DocumentMapView*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    }
+    if (self != nullptr) {
+        switch (msg) {
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            HDC hdc = ::BeginPaint(hwnd, &ps);
+            RECT rc{};
+            ::GetClientRect(hwnd, &rc);
+            self->paint(hdc, rc);
+            ::EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        case WM_LBUTTONDOWN:
+            self->dragging_ = true;
+            ::SetCapture(hwnd);
+            self->scroll_from_y(static_cast<int>(static_cast<short>(HIWORD(lp))));
+            return 0;
+        case WM_MOUSEMOVE:
+            if (self->dragging_) {
+                self->scroll_from_y(static_cast<int>(static_cast<short>(HIWORD(lp))));
+            }
+            return 0;
+        case WM_LBUTTONUP:
+            if (self->dragging_) {
+                self->dragging_ = false;
+                ::ReleaseCapture();
+            }
+            return 0;
+        case WM_NCDESTROY:
+            self->hwnd_ = nullptr;
+            break;
+        default:
+            break;
+        }
+    }
+    return ::DefWindowProcW(hwnd, msg, wp, lp);
 }
 
 }  // namespace notedit::editor
