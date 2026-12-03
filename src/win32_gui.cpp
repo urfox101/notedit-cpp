@@ -526,16 +526,6 @@ std::wstring language_display_name(std::string_view lang) {
     return L"純文字";
 }
 
-std::string_view line_comment_prefix(std::string_view lang) noexcept {
-    if (lang == "python" || lang == "powershell" || lang == "shell" || lang == "toml" ||
-        lang == "yaml") {
-        return "# ";
-    }
-    if (lang == "sql") {
-        return "-- ";
-    }
-    return "// ";
-}
 
 bool is_word_codepoint(char32_t cp) noexcept {
     if (cp < 0x80U) {
@@ -3906,36 +3896,6 @@ class MainWindow {
         sync_tabs_ui();
     }
 
-    void toggle_line_comment() {
-        auto& tab = active_tab();
-        if (tab.hex_mode) {
-            return;
-        }
-        const std::string_view prefix = line_comment_prefix(tab.language);
-        const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
-        const std::size_t l0 = tab.buffer.char_to_line(sel.start());
-        const std::size_t l1 = tab.buffer.char_to_line(sel.end());
-
-        std::vector<TextEdit> edits;
-        for (std::size_t l = l0; l <= l1; ++l) {
-            const std::string_view lt = tab.buffer.line_text(l);
-            std::size_t indent = 0;
-            while (indent < lt.size() && (lt[indent] == ' ' || lt[indent] == '\t')) {
-                ++indent;
-            }
-            const std::size_t line_c0 = tab.buffer.line_to_char(l) + indent;
-            if (lt.substr(indent).starts_with(prefix)) {
-                edits.push_back(TextEdit{line_c0, line_c0 + prefix.size(), {}});
-            } else {
-                edits.push_back(TextEdit{line_c0, line_c0, std::string(prefix)});
-            }
-        }
-        if (!edits.empty()) {
-            tab.buffer.apply_edits(edits);
-            sync_tabs_ui();
-        }
-    }
-
     void jump_diff(bool forward) {
         if (!diff_mode_ || diff_hunks_.empty()) {
             return;
@@ -7027,9 +6987,6 @@ class MainWindow {
             sync_tabs_ui();
             return true;
         }
-        case kCmdEditJoinLines:
-            transform_document(textops::join_lines);
-            return true;
         case kCmdEditTrimBoth:
             transform_document(textops::trim_both);
             return true;
@@ -7519,18 +7476,6 @@ class MainWindow {
                 sync_tabs_ui();
             }
             break;
-        case kCmdEditDupLine: {
-            if (tab.hex_mode) {
-                break;
-            }
-            const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
-            const std::size_t line = tab.buffer.char_to_line(sel.head);
-            const std::string line_copy = std::string(tab.buffer.line_text(line)) + "\n";
-            const std::size_t pos = tab.buffer.line_to_char(line);
-            tab.buffer.apply_edits({TextEdit{pos, pos, line_copy}});
-            sync_tabs_ui();
-            break;
-        }
         case kCmdEditDelLine: {
             if (tab.hex_mode) {
                 break;
@@ -7541,9 +7486,6 @@ class MainWindow {
             sync_tabs_ui();
             break;
         }
-        case kCmdEditToggleComment:
-            toggle_line_comment();
-            break;
         case kCmdSearchFind:
             open_find_or_replace(false);
             break;
@@ -7659,33 +7601,6 @@ class MainWindow {
             tab.buffer.apply_edits(bookmarks::deletions(tab.buffer, tab.bookmarks));
             tab.bookmarks.clear();
             sync_tabs_ui();
-            break;
-        case kCmdXfSortNatural:
-            transform_document([](std::string_view s) {
-                return textops::reorder_lines(s, textops::LineOrder::Natural);
-            });
-            break;
-        case kCmdXfSortAsc:
-            transform_document([](std::string_view s) {
-                return textops::reorder_lines(s, textops::LineOrder::Ascending);
-            });
-            break;
-        case kCmdXfSortDesc:
-            transform_document([](std::string_view s) {
-                return textops::reorder_lines(s, textops::LineOrder::Descending);
-            });
-            break;
-        case kCmdXfReverse:
-            transform_document([](std::string_view s) {
-                return textops::reorder_lines(s, textops::LineOrder::Reverse);
-            });
-            break;
-        case kCmdXfUnique:
-            transform_document(textops::unique_lines);
-            break;
-        case kCmdXfDelEmpty:
-            transform_document(
-                [](std::string_view s) { return textops::delete_empty_lines(s, true); });
             break;
         case kCmdXfTrimLead:
             transform_document(textops::trim_leading);
