@@ -2413,6 +2413,11 @@ class MainWindow {
         const BOOL dark = settings_.dark_mode ? TRUE : FALSE;
         constexpr DWORD kDwmwaUseImmersiveDarkMode = 20;
         ::DwmSetWindowAttribute(hwnd_, kDwmwaUseImmersiveDarkMode, &dark, sizeof(dark));
+        // The caption keeps its old colours until the non-client area is redrawn (visible
+        // when the theme changes while a modal dialog is active).
+        ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0,
+                       SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        ::RedrawWindow(hwnd_, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE);
     }
 
     void recompute_diff() {
@@ -5527,7 +5532,11 @@ class MainWindow {
                 e.name = t.tab_title();
                 e.path = t.path.wstring();
                 e.type = document_type_description(t.language);
-                e.size = t.hex_mode ? 0 : t.buffer.text().size();
+                // Bytes as saved: the in-memory text is LF-only.
+                e.size = t.hex_mode ? 0
+                                    : t.buffer.text().size() + (t.eol == file_io::Eol::Crlf
+                                                                    ? t.buffer.line_count() - 1
+                                                                    : 0);
                 e.modified = t.is_dirty();
                 v.push_back(std::move(e));
             }
