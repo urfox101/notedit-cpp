@@ -2,6 +2,8 @@
 
 #include "notedit/win32_gui.hpp"
 
+#include "notedit/win32_editor_view.hpp"
+
 #include "notedit/bookmarks.hpp"
 #include "notedit/buffer.hpp"
 #include "notedit/file_io.hpp"
@@ -366,6 +368,7 @@ struct DocumentTab {
     std::uint64_t hex_pos{0};
     bool hex_low_nibble{false};
     bool hex_ascii_pane{false};
+    std::shared_ptr<editor::EditorDocState> ed{std::make_shared<editor::EditorDocState>()};
 
     bool is_pristine_untitled() const noexcept {
         return path.empty() && !hex_mode && !buffer.is_modified() && buffer.byte_length() == 0;
@@ -1134,17 +1137,7 @@ class MainWindow {
     }
 
     int compute_gutter_width(const DocumentTab& tab) const noexcept {
-        if (!settings_.show_line_numbers || tab.hex_mode) {
-            return 0;
-        }
-        std::size_t n = std::max<std::size_t>(1, tab.buffer.line_count());
-        int digits = 0;
-        while (n > 0) {
-            n /= 10;
-            ++digits;
-        }
-        digits = std::max(4, digits);
-        return dpi_scale(22) + digits * char_w_ + dpi_scale(14);
+        return margin_layout(tab).total;
     }
 
     HWND active_canvas() const noexcept {
@@ -1567,21 +1560,26 @@ class MainWindow {
         if (tab.hex_mode && tab.hex_buf.has_value()) {
             total_rows =
                 static_cast<std::size_t>((tab.hex_buf->size() + kHexRowWidth - 1) / kHexRowWidth);
-        } else if (settings_.word_wrap) {
-            total_rows =
-                tab.buffer.build_layout(current_wrap_cols(canvas, tab), settings_.tab_width).size();
+        } else {
+            total_rows = total_view_rows(view_rows(canvas, tab), tab);
         }
 
-        const std::size_t max_top = total_rows > static_cast<std::size_t>(page_lines)
-                                        ? (total_rows - static_cast<std::size_t>(page_lines) + 2)
-                                        : 0;
+        std::size_t max_top = total_rows > static_cast<std::size_t>(page_lines)
+                                  ? (total_rows - static_cast<std::size_t>(page_lines) + 1)
+                                  : 0;
+        if (view_opts_.scroll_beyond_last_line && !tab.hex_mode && total_rows > 0) {
+            max_top = total_rows - 1;
+        }
         tab.top_line = std::min(tab.top_line, max_top);
 
         SCROLLINFO siv{};
         siv.cbSize = sizeof(siv);
         siv.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
         siv.nMin = 0;
-        siv.nMax = static_cast<int>(std::max<std::size_t>(1, total_rows + 1));
+        siv.nMax = static_cast<int>(std::max<std::size_t>(
+            1, view_opts_.scroll_beyond_last_line && !tab.hex_mode
+                   ? total_rows + static_cast<std::size_t>(page_lines) - 1
+                   : total_rows));
         siv.nPage = static_cast<UINT>(page_lines);
         siv.nPos = static_cast<int>(tab.top_line);
         ::SetScrollInfo(canvas, SB_VERT, &siv, TRUE);
@@ -1598,7 +1596,9 @@ class MainWindow {
         sih.cbSize = sizeof(sih);
         sih.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
         sih.nMin = 0;
-        sih.nMax = settings_.word_wrap ? 0 : 240;
+        sih.nMax = settings_.word_wrap
+                       ? 0
+                       : std::max(240, static_cast<int>(tab.left_col) + page_cols);
         sih.nPage = static_cast<UINT>(page_cols);
         sih.nPos = static_cast<int>(tab.left_col);
         ::SetScrollInfo(canvas, SB_HORZ, &sih, TRUE);
@@ -1630,13 +1630,30 @@ class MainWindow {
             return;
         }
         const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
-        const std::size_t line = tab.buffer.char_to_line(sel.head);
+        ensure_line_visible(tab, tab.buffer.char_to_line(sel.head));
+        const HWND canvas = active_canvas();
+        const auto* rows = view_rows(canvas, tab);
+        const std::size_t line = view_row_of_pos(rows, tab, sel.head);
         if (settings_.typewriter_mode) {
             tab.top_line = line > page / 2 ? (line - page / 2) : 0;
         } else if (line < tab.top_line) {
             tab.top_line = line;
         } else if (line >= tab.top_line + page) {
             tab.top_line = line - page + 1;
+        }
+        if (!settings_.word_wrap && canvas != nullptr) {
+            RECT rc{};
+            ::GetClientRect(canvas, &rc);
+            const std::size_t page_cols = static_cast<std::size_t>(
+                std::max(4, (static_cast<int>(rc.right) - text_origin_x(tab)) / char_w_));
+            const std::size_t ln = tab.buffer.char_to_line(sel.head);
+            const std::size_t cell = char_index_to_cell_col(
+                tab.buffer.line_text(ln), sel.head - tab.buffer.line_to_char(ln));
+            if (cell < tab.left_col) {
+                tab.left_col = cell > 8 ? cell - 8 : 0;
+            } else if (cell + 2 > tab.left_col + page_cols) {
+                tab.left_col = cell + 10 - page_cols;
+            }
         }
     }
 
@@ -3061,6 +3078,1243 @@ class MainWindow {
         }
     }
 
+    // === editor agent: feature API ===
+    // ---- themes / view options -------------------------------------------------------
+    const editor::EditorChromeColors& chrome() const noexcept {
+        return editor::resolve_theme(editor_theme_, settings_.dark_mode);
+    }
+    /// 0 "Notepad++ 預設", 1 "Notepad++ 深色", 2 "GitHub Light", 3 "One Dark".
+    void set_editor_theme(int theme_index) {
+        editor_theme_ = std::clamp(theme_index, 0, editor::theme_count() - 1);
+        invalidate_canvases();
+    }
+    int editor_theme() const noexcept { return editor_theme_; }
+    const wchar_t* editor_theme_name(int theme_index) const noexcept {
+        return editor::theme_at(theme_index).name;
+    }
+    int editor_theme_count() const noexcept { return editor::theme_count(); }
+    editor::EditorViewOptions& view_options() noexcept { return view_opts_; }
+    void apply_view_options() {
+        view_opts_.caret_width = std::clamp(view_opts_.caret_width, 1, 3);
+        view_opts_.auto_indent = std::clamp(view_opts_.auto_indent, 0, 2);
+        view_opts_.edge_column = std::max(0, view_opts_.edge_column);
+        if (!tabs_.empty()) {
+            ensure_caret_visible();
+        }
+        update_scrollbars();
+        invalidate_canvases();
+    }
+
+    // ---- margins ---------------------------------------------------------------------
+    struct MarginLayout {
+        int ln_w{0};
+        int bm_x{0};
+        int bm_w{0};
+        int fold_x{0};
+        int fold_w{0};
+        int total{0};
+    };
+    MarginLayout margin_layout(const DocumentTab& tab) const noexcept {
+        MarginLayout m{};
+        if (tab.hex_mode) {
+            return m;
+        }
+        if (settings_.show_line_numbers) {
+            std::size_t n = std::max<std::size_t>(1, tab.buffer.line_count());
+            int digits = 0;
+            while (n > 0) {
+                n /= 10;
+                ++digits;
+            }
+            digits = std::max(3, digits);
+            m.ln_w = digits * char_w_ + dpi_scale(10);
+        }
+        m.bm_x = m.ln_w;
+        m.bm_w = view_opts_.show_bookmark_margin ? dpi_scale(16) : 0;
+        m.fold_x = m.bm_x + m.bm_w;
+        m.fold_w = view_opts_.show_fold_margin ? dpi_scale(14) : 0;
+        m.total = m.fold_x + m.fold_w;
+        return m;
+    }
+    int text_origin_x(const DocumentTab& tab) const noexcept {
+        return compute_gutter_width(tab) + dpi_scale(3);
+    }
+    static constexpr int canvas_top_pad() noexcept { return 0; }
+
+    // ---- folding / hidden lines cache ------------------------------------------------
+    using FoldRangeProvider = std::function<std::vector<std::pair<std::size_t, std::size_t>>(
+        const TextBuffer&, std::string_view language)>;
+    /// Swap the fold-range source (default: TextBuffer::detect_fold_ranges()).
+    void set_fold_range_provider(FoldRangeProvider provider) {
+        fold_provider_ = std::move(provider);
+        for (auto& t : tabs_) {
+            t.ed->fold_key = editor::DocKey{};
+        }
+        invalidate_canvases();
+    }
+
+    std::vector<std::pair<std::size_t, std::size_t>> compute_fold_ranges(
+        const DocumentTab& tab) const {
+        auto r = fold_provider_ ? fold_provider_(tab.buffer, tab.language)
+                                : tab.buffer.detect_fold_ranges();
+        std::erase_if(r, [](const auto& p) { return p.second <= p.first; });
+        std::sort(r.begin(), r.end(), [](const auto& a, const auto& b) {
+            return a.first != b.first ? a.first < b.first : a.second > b.second;
+        });
+        r.erase(std::unique(r.begin(), r.end(),
+                            [](const auto& a, const auto& b) { return a.first == b.first; }),
+                r.end());
+        return r;
+    }
+
+    static const std::pair<std::size_t, std::size_t>* find_fold_range(
+        const editor::EditorDocState& st, std::size_t header) noexcept {
+        const auto it = std::lower_bound(
+            st.fold_ranges.begin(), st.fold_ranges.end(), header,
+            [](const std::pair<std::size_t, std::size_t>& p, std::size_t v) { return p.first < v; });
+        if (it != st.fold_ranges.end() && it->first == header) {
+            return &*it;
+        }
+        return nullptr;
+    }
+
+    /// Innermost fold range whose header is `line` or which contains `line`.
+    static const std::pair<std::size_t, std::size_t>* fold_range_containing(
+        const editor::EditorDocState& st, std::size_t line) noexcept {
+        if (const auto* r = find_fold_range(st, line)) {
+            return r;
+        }
+        const std::pair<std::size_t, std::size_t>* best = nullptr;
+        for (const auto& p : st.fold_ranges) {
+            if (p.first > line) {
+                break;
+            }
+            if (line <= p.second) {
+                best = &p;
+            }
+        }
+        return best;
+    }
+
+    static bool is_line_hidden(const editor::EditorDocState& st, std::size_t line) noexcept {
+        return st.any_hidden && line < st.hidden.size() && st.hidden[line] != 0;
+    }
+
+    static void shift_line_state(editor::EditorDocState& st, std::size_t pivot,
+                                 std::ptrdiff_t delta) {
+        auto shift = [&](std::size_t l, bool& keep) -> std::size_t {
+            keep = true;
+            if (l <= pivot) {
+                return l;
+            }
+            if (delta < 0 && l <= pivot + static_cast<std::size_t>(-delta)) {
+                keep = false;
+                return l;
+            }
+            return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(l) + delta);
+        };
+        std::set<std::size_t> nc;
+        for (const std::size_t l : st.collapsed) {
+            bool keep = true;
+            const std::size_t nl = shift(l, keep);
+            if (keep) {
+                nc.insert(nl);
+            }
+        }
+        st.collapsed = std::move(nc);
+        std::vector<std::pair<std::size_t, std::size_t>> nh;
+        for (const auto& [a, b] : st.hidden_ranges) {
+            bool ka = true;
+            bool kb = true;
+            const std::size_t na = shift(a, ka);
+            const std::size_t nb = shift(b, kb);
+            if (ka && kb && nb >= na) {
+                nh.emplace_back(na, nb);
+            }
+        }
+        st.hidden_ranges = std::move(nh);
+    }
+
+    editor::EditorDocState& refresh_fold_cache(const DocumentTab& tab) const {
+        auto& st = *tab.ed;
+        const editor::DocKey key = editor::make_doc_key(tab.buffer);
+        if (!(key == st.fold_key)) {
+            if (st.last_line_count != 0 && key.lines != st.last_line_count) {
+                shift_line_state(st, st.last_caret_line,
+                                 static_cast<std::ptrdiff_t>(key.lines) -
+                                     static_cast<std::ptrdiff_t>(st.last_line_count));
+            }
+            st.fold_ranges = view_opts_.show_fold_margin || !st.collapsed.empty()
+                                 ? compute_fold_ranges(tab)
+                                 : std::vector<std::pair<std::size_t, std::size_t>>{};
+            for (auto it = st.collapsed.begin(); it != st.collapsed.end();) {
+                it = (find_fold_range(st, *it) == nullptr) ? st.collapsed.erase(it) : std::next(it);
+            }
+            std::erase_if(st.hidden_ranges, [&](const auto& p) { return p.first >= key.lines; });
+            for (auto& p : st.hidden_ranges) {
+                p.second = std::min(p.second, key.lines - 1);
+            }
+            st.fold_depth.assign(key.lines + 1, 0);
+            st.fold_flags.assign(key.lines + 1, 0);
+            std::vector<int> diff(key.lines + 2, 0);
+            for (const auto& [a, b] : st.fold_ranges) {
+                if (b >= key.lines) {
+                    continue;
+                }
+                ++diff[a + 1];
+                --diff[b + 1];
+                st.fold_flags[a] = static_cast<std::uint8_t>(st.fold_flags[a] | 1U);
+                st.fold_flags[b] = static_cast<std::uint8_t>(st.fold_flags[b] | 2U);
+            }
+            int run = 0;
+            for (std::size_t l = 0; l < key.lines; ++l) {
+                run += diff[l];
+                st.fold_depth[l] = static_cast<std::uint16_t>(std::clamp(run, 0, 65535));
+            }
+            st.fold_key = key;
+            st.last_line_count = key.lines;
+            ++st.fold_version;
+        }
+        if (st.fold_version_built != st.fold_version) {
+            st.any_hidden = false;
+            st.hidden.clear();
+            if (!st.collapsed.empty() || !st.hidden_ranges.empty()) {
+                st.hidden.assign(key.lines, 0);
+                auto hide = [&](std::size_t a, std::size_t b) {
+                    for (std::size_t l = a; l <= b && l < key.lines; ++l) {
+                        st.hidden[l] = 1;
+                        st.any_hidden = true;
+                    }
+                };
+                for (const std::size_t hl : st.collapsed) {
+                    if (const auto* r = find_fold_range(st, hl)) {
+                        hide(r->first + 1, r->second);
+                    }
+                }
+                for (const auto& [a, b] : st.hidden_ranges) {
+                    hide(a, b);
+                }
+            }
+            st.fold_version_built = st.fold_version;
+        }
+        const Sel& ps = tab.buffer.selections()[tab.buffer.primary_selection()];
+        st.last_caret_line = tab.buffer.char_to_line(ps.head);
+        return st;
+    }
+
+    /// Visible rows (wrap and/or hidden lines). nullptr = identity (row i == line i).
+    const std::vector<VisualRow>* view_rows(HWND canvas, const DocumentTab& tab) const {
+        auto& st = refresh_fold_cache(tab);
+        const std::size_t wrap = current_wrap_cols(canvas, tab);
+        if (wrap == 0 && !st.any_hidden) {
+            return nullptr;
+        }
+        if (st.rows_key == st.fold_key && st.rows_wrap == wrap &&
+            st.rows_tab == settings_.tab_width && st.rows_fold_version == st.fold_version) {
+            return &st.rows;
+        }
+        st.rows.clear();
+        if (wrap > 0) {
+            auto all = tab.buffer.build_layout(wrap, settings_.tab_width);
+            if (st.any_hidden) {
+                for (const auto& r : all) {
+                    if (!is_line_hidden(st, r.line)) {
+                        st.rows.push_back(r);
+                    }
+                }
+            } else {
+                st.rows = std::move(all);
+            }
+        } else {
+            const std::size_t lines = tab.buffer.line_count();
+            st.rows.reserve(lines);
+            for (std::size_t l = 0; l < lines; ++l) {
+                if (!is_line_hidden(st, l)) {
+                    const std::size_t c0 = tab.buffer.line_to_char(l);
+                    st.rows.push_back(
+                        VisualRow{l, c0, c0 + utf8::char_count(tab.buffer.line_text(l)), false});
+                }
+            }
+        }
+        st.rows_key = st.fold_key;
+        st.rows_wrap = wrap;
+        st.rows_tab = settings_.tab_width;
+        st.rows_fold_version = st.fold_version;
+        return &st.rows;
+    }
+
+    std::size_t total_view_rows(const std::vector<VisualRow>* rows, const DocumentTab& tab) const {
+        return rows != nullptr ? std::max<std::size_t>(1, rows->size()) : tab.buffer.line_count();
+    }
+
+    VisualRow view_row_at(const std::vector<VisualRow>* rows, const DocumentTab& tab,
+                          std::size_t idx) const {
+        if (rows != nullptr && !rows->empty()) {
+            return (*rows)[std::min(idx, rows->size() - 1)];
+        }
+        const std::size_t line =
+            rows != nullptr ? 0 : std::min(idx, tab.buffer.line_count() - 1);
+        const std::size_t c0 = tab.buffer.line_to_char(line);
+        return VisualRow{line, c0, c0 + utf8::char_count(tab.buffer.line_text(line)), false};
+    }
+
+    std::size_t view_row_of_pos(const std::vector<VisualRow>* rows, const DocumentTab& tab,
+                                std::size_t pos) const {
+        if (rows == nullptr) {
+            return tab.buffer.char_to_line(pos);
+        }
+        if (rows->empty()) {
+            return 0;
+        }
+        const auto it = std::upper_bound(
+            rows->begin(), rows->end(), pos,
+            [](std::size_t p, const VisualRow& r) { return p < r.char_start; });
+        std::size_t idx = (it == rows->begin()) ? 0 : static_cast<std::size_t>(it - rows->begin()) - 1;
+        const VisualRow& r = (*rows)[idx];
+        if (idx > 0 && r.is_continuation && r.char_start == pos && (*rows)[idx - 1].char_end == pos) {
+            --idx;
+        }
+        return idx;
+    }
+
+    std::string_view row_text(const DocumentTab& tab, const VisualRow& vr) const {
+        const std::string_view lt = tab.buffer.line_text(vr.line);
+        const std::size_t c0 = tab.buffer.line_to_char(vr.line);
+        const std::size_t b0 = utf8::char_to_byte(lt, vr.char_start - c0);
+        const std::size_t b1 = utf8::char_to_byte(lt, vr.char_end - c0);
+        return lt.substr(b0, b1 - b0);
+    }
+
+    std::size_t pos_in_row(const DocumentTab& tab, const VisualRow& vr, std::size_t cell) const {
+        return vr.char_start + cell_col_to_char_index(row_text(tab, vr), cell);
+    }
+
+    std::size_t cell_in_row(const DocumentTab& tab, const VisualRow& vr, std::size_t pos) const {
+        const std::size_t p = std::clamp(pos, vr.char_start, vr.char_end);
+        return char_index_to_cell_col(row_text(tab, vr), p - vr.char_start);
+    }
+
+    /// Expands folds / hidden ranges covering `line`. Returns true when something changed.
+    bool ensure_line_visible(DocumentTab& tab, std::size_t line) {
+        auto& st = refresh_fold_cache(tab);
+        if (!is_line_hidden(st, line)) {
+            return false;
+        }
+        for (auto it = st.collapsed.begin(); it != st.collapsed.end();) {
+            const auto* r = find_fold_range(st, *it);
+            it = (r != nullptr && r->first < line && line <= r->second) ? st.collapsed.erase(it)
+                                                                         : std::next(it);
+        }
+        std::erase_if(st.hidden_ranges,
+                      [&](const auto& p) { return p.first <= line && line <= p.second; });
+        ++st.fold_version;
+        return true;
+    }
+
+    void after_fold_change(DocumentTab& tab) {
+        auto& st = refresh_fold_cache(tab);
+        const Sel ps = tab.buffer.selections()[tab.buffer.primary_selection()];
+        const std::size_t line = tab.buffer.char_to_line(ps.head);
+        if (is_line_hidden(st, line)) {
+            std::size_t l = line;
+            while (l > 0 && is_line_hidden(st, l)) {
+                --l;
+            }
+            if (is_line_hidden(st, l)) {
+                l = line;
+                while (l + 1 < tab.buffer.line_count() && is_line_hidden(st, l)) {
+                    ++l;
+                }
+            }
+            const std::size_t p = tab.buffer.line_to_char(l);
+            tab.buffer.set_selections({Sel::caret(p)});
+        }
+        update_scrollbars();
+        update_status_bar();
+        invalidate_canvases();
+    }
+
+    /// Folder-margin click / "切換目前摺疊": toggles the fold whose header is (or contains) line.
+    void toggle_fold_at_line(std::size_t line) {
+        if (tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        auto& tab = active_tab();
+        auto& st = refresh_fold_cache(tab);
+        const auto* r = fold_range_containing(st, line);
+        if (r == nullptr) {
+            return;
+        }
+        if (st.collapsed.erase(r->first) == 0) {
+            st.collapsed.insert(r->first);
+        }
+        ++st.fold_version;
+        after_fold_change(tab);
+    }
+
+    /// 摺疊全部
+    void fold_all() {
+        if (tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        auto& tab = active_tab();
+        auto& st = refresh_fold_cache(tab);
+        for (const auto& r : st.fold_ranges) {
+            st.collapsed.insert(r.first);
+        }
+        ++st.fold_version;
+        after_fold_change(tab);
+    }
+
+    /// 展開全部
+    void unfold_all() {
+        if (tabs_.empty()) {
+            return;
+        }
+        auto& tab = active_tab();
+        auto& st = refresh_fold_cache(tab);
+        st.collapsed.clear();
+        ++st.fold_version;
+        after_fold_change(tab);
+    }
+
+    /// 摺疊/展開目前層級 (the innermost fold containing the caret).
+    void fold_current(bool collapse) {
+        if (tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        auto& tab = active_tab();
+        auto& st = refresh_fold_cache(tab);
+        const Sel ps = tab.buffer.selections()[tab.buffer.primary_selection()];
+        const auto* r = fold_range_containing(st, tab.buffer.char_to_line(ps.head));
+        if (r == nullptr) {
+            return;
+        }
+        if (collapse) {
+            st.collapsed.insert(r->first);
+        } else {
+            st.collapsed.erase(r->first);
+        }
+        ++st.fold_version;
+        after_fold_change(tab);
+    }
+
+    /// 摺疊/展開層級 1..8 (level 1 = outermost blocks).
+    void fold_level(int level, bool collapse) {
+        if (tabs_.empty() || active_tab().hex_mode || level < 1) {
+            return;
+        }
+        auto& tab = active_tab();
+        auto& st = refresh_fold_cache(tab);
+        for (const auto& r : st.fold_ranges) {
+            const int lvl = (r.first < st.fold_depth.size() ? st.fold_depth[r.first] : 0) + 1;
+            if (lvl == level) {
+                if (collapse) {
+                    st.collapsed.insert(r.first);
+                } else {
+                    st.collapsed.erase(r.first);
+                }
+            }
+        }
+        ++st.fold_version;
+        after_fold_change(tab);
+    }
+
+    /// 隱藏行: hides the lines covered by the selections.
+    void hide_selected_lines() {
+        if (tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        auto& tab = active_tab();
+        auto& st = refresh_fold_cache(tab);
+        std::size_t l0 = tab.buffer.line_count();
+        std::size_t l1 = 0;
+        for (const Sel& s : tab.buffer.selections()) {
+            const auto [a, b] = sel_line_span(tab, s);
+            l0 = std::min(l0, a);
+            l1 = std::max(l1, b);
+        }
+        if (l0 > l1 || (l0 == 0 && l1 + 1 >= tab.buffer.line_count())) {
+            return;  // never hide every line
+        }
+        st.hidden_ranges.emplace_back(l0, l1);
+        ++st.fold_version;
+        const std::size_t target = (l1 + 1 < tab.buffer.line_count()) ? l1 + 1 : l0 - 1;
+        tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(target))});
+        after_fold_change(tab);
+    }
+
+    /// 顯示所有隱藏行
+    void show_all_hidden_lines() {
+        if (tabs_.empty()) {
+            return;
+        }
+        auto& tab = active_tab();
+        auto& st = refresh_fold_cache(tab);
+        st.hidden_ranges.clear();
+        ++st.fold_version;
+        after_fold_change(tab);
+    }
+
+    /// First/last line touched by a selection (a selection ending at column 0 excludes that line).
+    std::pair<std::size_t, std::size_t> sel_line_span(const DocumentTab& tab, const Sel& s) const {
+        const std::size_t a = tab.buffer.char_to_line(s.start());
+        std::size_t b = tab.buffer.char_to_line(s.end());
+        if (b > a && s.end() == tab.buffer.line_to_char(b)) {
+            --b;
+        }
+        return {a, b};
+    }
+
+    // ---- mark styles -----------------------------------------------------------------
+    static void find_all_char_ranges(std::string_view text, std::string_view needle,
+                                     std::vector<std::pair<std::size_t, std::size_t>>& out) {
+        if (needle.empty()) {
+            return;
+        }
+        const std::size_t nc = utf8::char_count(needle);
+        std::size_t char_pos = 0;
+        std::size_t byte_pos = 0;
+        std::size_t f = 0;
+        while ((f = text.find(needle, f)) != std::string_view::npos) {
+            char_pos += utf8::char_count(text.substr(byte_pos, f - byte_pos));
+            byte_pos = f;
+            out.emplace_back(char_pos, char_pos + nc);
+            f += needle.size();
+        }
+    }
+
+    void refresh_marks(const DocumentTab& tab) const {
+        auto& st = refresh_fold_cache(tab);
+        if (st.marks_key == st.fold_key) {
+            return;
+        }
+        for (std::size_t s = 0; s < 5; ++s) {
+            st.mark_ranges[s].clear();
+            for (const auto& n : st.mark_needles[s]) {
+                find_all_char_ranges(tab.buffer.text(), n, st.mark_ranges[s]);
+            }
+            std::sort(st.mark_ranges[s].begin(), st.mark_ranges[s].end());
+        }
+        st.marks_key = st.fold_key;
+    }
+
+    std::string selected_text_or_word(const DocumentTab& tab) const {
+        const Sel ps = tab.buffer.selections()[tab.buffer.primary_selection()];
+        const std::string& text = tab.buffer.text();
+        if (!ps.is_empty()) {
+            const std::size_t b0 = utf8::char_to_byte(text, ps.start());
+            const std::size_t b1 = utf8::char_to_byte(text, ps.end());
+            return text.substr(b0, b1 - b0);
+        }
+        const auto [a, b] = word_range_at(tab, ps.head);
+        const std::size_t b0 = utf8::char_to_byte(text, a);
+        const std::size_t b1 = utf8::char_to_byte(text, b);
+        return text.substr(b0, b1 - b0);
+    }
+
+    /// 標記樣式 1..5 ("使用第 N 種樣式"): marks every occurrence of the selection / word at caret.
+    /// Returns the number of occurrences now marked with that style.
+    std::size_t mark_all_occurrences(int style) {
+        if (tabs_.empty() || active_tab().hex_mode || style < 1 || style > 5) {
+            return 0;
+        }
+        auto& tab = active_tab();
+        const std::string needle = selected_text_or_word(tab);
+        if (needle.empty()) {
+            return 0;
+        }
+        auto& st = refresh_fold_cache(tab);
+        auto& needles = st.mark_needles[static_cast<std::size_t>(style - 1)];
+        if (std::find(needles.begin(), needles.end(), needle) == needles.end()) {
+            needles.push_back(needle);
+        }
+        st.marks_key = editor::DocKey{};
+        refresh_marks(tab);
+        invalidate_canvases();
+        return st.mark_ranges[static_cast<std::size_t>(style - 1)].size();
+    }
+
+    /// 清除標記: style 1..5, 0 = all styles.
+    void clear_marks(int style) {
+        if (tabs_.empty()) {
+            return;
+        }
+        auto& st = *active_tab().ed;
+        for (int s = 1; s <= 5; ++s) {
+            if (style == 0 || style == s) {
+                st.mark_needles[static_cast<std::size_t>(s - 1)].clear();
+                st.mark_ranges[static_cast<std::size_t>(s - 1)].clear();
+            }
+        }
+        invalidate_canvases();
+    }
+
+    /// 跳到下一個/上一個標記: style 1..5, 0 = any style. Returns false when there is none.
+    bool goto_next_mark(int style, bool forward) {
+        if (tabs_.empty() || active_tab().hex_mode) {
+            return false;
+        }
+        auto& tab = active_tab();
+        refresh_marks(tab);
+        const auto& st = *tab.ed;
+        const Sel ps = tab.buffer.selections()[tab.buffer.primary_selection()];
+        const std::size_t cur = forward ? ps.end() : ps.start();
+        std::optional<std::pair<std::size_t, std::size_t>> best;
+        std::optional<std::pair<std::size_t, std::size_t>> wrap;
+        for (int s = 1; s <= 5; ++s) {
+            if (style != 0 && style != s) {
+                continue;
+            }
+            for (const auto& r : st.mark_ranges[static_cast<std::size_t>(s - 1)]) {
+                if (forward) {
+                    if (r.first >= cur && (!best || r.first < best->first)) {
+                        best = r;
+                    }
+                    if (!wrap || r.first < wrap->first) {
+                        wrap = r;
+                    }
+                } else {
+                    if (r.second <= cur && (!best || r.first > best->first)) {
+                        best = r;
+                    }
+                    if (!wrap || r.first > wrap->first) {
+                        wrap = r;
+                    }
+                }
+            }
+        }
+        if (!best) {
+            best = wrap;
+        }
+        if (!best) {
+            return false;
+        }
+        tab.buffer.set_selections({Sel::range(best->first, best->second)});
+        ensure_caret_visible();
+        sync_tabs_ui();
+        return true;
+    }
+
+    // ---- words / positions -----------------------------------------------------------
+    static int char_class(char32_t c) noexcept {
+        if (c == U' ' || c == U'\t') {
+            return 0;
+        }
+        return is_word_codepoint(c) ? 1 : 2;
+    }
+
+    std::pair<std::size_t, std::size_t> word_range_at(const DocumentTab& tab,
+                                                      std::size_t pos) const {
+        const std::size_t line = tab.buffer.char_to_line(pos);
+        const std::size_t c0 = tab.buffer.line_to_char(line);
+        const auto cps = utf8::decode(tab.buffer.line_text(line));
+        std::size_t i = pos - c0;
+        if (cps.empty()) {
+            return {pos, pos};
+        }
+        if (i >= cps.size() || (i > 0 && char_class(cps[i]) != 1 && char_class(cps[i - 1]) == 1)) {
+            i = (i > 0) ? i - 1 : 0;
+        }
+        const bool is_word = is_word_codepoint(cps[i]);
+        std::size_t a = i;
+        std::size_t b = i;
+        while (a > 0 && is_word_codepoint(cps[a - 1]) == is_word) {
+            --a;
+        }
+        while (b < cps.size() && is_word_codepoint(cps[b]) == is_word) {
+            ++b;
+        }
+        return {c0 + a, c0 + b};
+    }
+
+    std::size_t word_boundary(const DocumentTab& tab, std::size_t pos, bool forward) const {
+        const std::size_t line = tab.buffer.char_to_line(pos);
+        const std::size_t c0 = tab.buffer.line_to_char(line);
+        const auto cps = utf8::decode(tab.buffer.line_text(line));
+        std::size_t i = std::min(pos - c0, cps.size());
+        const std::size_t n = cps.size();
+        if (forward) {
+            if (i >= n) {
+                return (line + 1 < tab.buffer.line_count()) ? tab.buffer.line_to_char(line + 1)
+                                                            : pos;
+            }
+            const int c = char_class(cps[i]);
+            if (c != 0) {
+                while (i < n && char_class(cps[i]) == c) {
+                    ++i;
+                }
+            }
+            while (i < n && char_class(cps[i]) == 0) {
+                ++i;
+            }
+            return c0 + i;
+        }
+        if (i == 0) {
+            return c0 > 0 ? c0 - 1 : 0;
+        }
+        while (i > 0 && char_class(cps[i - 1]) == 0) {
+            --i;
+        }
+        if (i > 0) {
+            const int c = char_class(cps[i - 1]);
+            while (i > 0 && char_class(cps[i - 1]) == c) {
+                --i;
+            }
+        }
+        return c0 + i;
+    }
+
+    char32_t char_at(const DocumentTab& tab, std::size_t pos) const {
+        if (pos >= tab.buffer.char_length()) {
+            return 0;
+        }
+        const std::size_t line = tab.buffer.char_to_line(pos);
+        const std::string_view lt = tab.buffer.line_text(line);
+        std::size_t b = utf8::char_to_byte(lt, pos - tab.buffer.line_to_char(line));
+        if (b >= lt.size()) {
+            return U'\n';
+        }
+        return utf8::next_codepoint(lt, b);
+    }
+
+    // ---- multi-selection edits -------------------------------------------------------
+    struct SelEdit {
+        std::size_t start{0};
+        std::size_t end{0};
+        std::string text{};
+        std::size_t caret{0};  ///< caret offset (chars) inside `text`
+        std::optional<std::size_t> anchor{};
+    };
+
+    /// Applies one edit per selection as a single undo step and places the new carets.
+    void apply_selection_edits(DocumentTab& tab, std::vector<SelEdit> edits, EditKind kind) {
+        std::sort(edits.begin(), edits.end(),
+                  [](const SelEdit& a, const SelEdit& b) { return a.start < b.start; });
+        std::vector<TextEdit> te;
+        std::vector<Sel> nsels;
+        std::ptrdiff_t shift = 0;
+        std::size_t prev_end = 0;
+        for (const auto& e : edits) {
+            if (!te.empty() && e.start < prev_end) {
+                continue;
+            }
+            te.push_back(TextEdit{e.start, e.end, e.text});
+            const std::size_t ns =
+                static_cast<std::size_t>(static_cast<std::ptrdiff_t>(e.start) + shift);
+            const std::size_t caret = ns + e.caret;
+            nsels.push_back(Sel::range(e.anchor ? ns + *e.anchor : caret, caret));
+            shift += static_cast<std::ptrdiff_t>(utf8::char_count(e.text)) -
+                     static_cast<std::ptrdiff_t>(e.end - e.start);
+            prev_end = e.end;
+        }
+        if (te.empty()) {
+            return;
+        }
+        tab.buffer.apply_edits(te, kind);
+        const std::size_t primary = nsels.size() - 1;
+        tab.buffer.set_selections(std::move(nsels), primary);
+    }
+
+    std::string indent_unit(const DocumentTab& tab) const {
+        if (view_opts_.tab_inserts_spaces || tab.language == "json") {
+            return std::string(settings_.tab_width, ' ');
+        }
+        return "\t";
+    }
+
+    void insert_newline_with_indent(DocumentTab& tab) {
+        std::vector<SelEdit> edits;
+        for (const Sel& s : tab.buffer.selections()) {
+            const std::size_t line = tab.buffer.char_to_line(s.start());
+            const std::string_view lt = tab.buffer.line_text(line);
+            const std::size_t caret_b =
+                utf8::char_to_byte(lt, s.start() - tab.buffer.line_to_char(line));
+            std::string ins = "\n";
+            std::string tail;
+            std::optional<MarkdownListContinuation> cont;
+            if (tab.language == "markdown") {
+                cont = markdown_list_next(lt);
+            }
+            if (cont.has_value() && !cont->item_is_empty) {
+                ins += cont->prefix;
+            } else if (view_opts_.auto_indent > 0) {
+                std::string_view ws = editor::leading_ws(lt);
+                ws = ws.substr(0, std::min(ws.size(), caret_b));
+                ins += ws;
+                if (view_opts_.auto_indent == 2) {
+                    std::string_view before = lt.substr(0, caret_b);
+                    while (!before.empty() && (before.back() == ' ' || before.back() == '\t')) {
+                        before.remove_suffix(1);
+                    }
+                    const bool colon_lang = tab.language == "python" || tab.language == "yaml";
+                    if (!before.empty() &&
+                        (before.back() == '{' || (colon_lang && before.back() == ':'))) {
+                        ins += indent_unit(tab);
+                        const std::size_t after_b =
+                            utf8::char_to_byte(lt, s.end() - tab.buffer.line_to_char(line));
+                        std::string_view after = after_b < lt.size() ? lt.substr(after_b) : "";
+                        while (!after.empty() && (after.front() == ' ' || after.front() == '\t')) {
+                            after.remove_prefix(1);
+                        }
+                        if (before.back() == '{' && !after.empty() && after.front() == '}' &&
+                            tab.buffer.char_to_line(s.end()) == line) {
+                            tail = "\n" + std::string(ws);
+                        }
+                    }
+                }
+            }
+            const std::size_t caret = utf8::char_count(ins);
+            edits.push_back(SelEdit{s.start(), s.end(), ins + tail, caret, std::nullopt});
+        }
+        apply_selection_edits(tab, std::move(edits), EditKind::Insert);
+    }
+
+    /// Indents (Tab) or unindents (Shift+Tab) every line touched by the selections.
+    void indent_selected_lines(DocumentTab& tab, bool indent) {
+        std::set<std::size_t> lines;
+        for (const Sel& s : tab.buffer.selections()) {
+            const auto [a, b] = sel_line_span(tab, s);
+            for (std::size_t l = a; l <= b; ++l) {
+                lines.insert(l);
+            }
+        }
+        const std::string unit = indent_unit(tab);
+        std::vector<TextEdit> edits;
+        for (const std::size_t l : lines) {
+            const std::string_view lt = tab.buffer.line_text(l);
+            const std::size_t c0 = tab.buffer.line_to_char(l);
+            if (indent) {
+                if (!lt.empty()) {
+                    edits.push_back(TextEdit{c0, c0, unit});
+                }
+            } else {
+                std::size_t n = 0;
+                if (!lt.empty() && lt[0] == '\t') {
+                    n = 1;
+                } else {
+                    while (n < lt.size() && n < settings_.tab_width && lt[n] == ' ') {
+                        ++n;
+                    }
+                    if (n < settings_.tab_width && n < lt.size() && lt[n] == '\t') {
+                        ++n;
+                    }
+                }
+                if (n > 0) {
+                    edits.push_back(TextEdit{c0, c0 + n, ""});
+                }
+            }
+        }
+        if (edits.empty()) {
+            return;
+        }
+        auto map_pos = [&](std::size_t p) {
+            std::ptrdiff_t d = 0;
+            for (const auto& e : edits) {
+                if (e.start == e.end) {
+                    if (p > e.start) {
+                        d += static_cast<std::ptrdiff_t>(utf8::char_count(e.replacement));
+                    }
+                } else if (p >= e.end) {
+                    d -= static_cast<std::ptrdiff_t>(e.end - e.start);
+                } else if (p > e.start) {
+                    d -= static_cast<std::ptrdiff_t>(p - e.start);
+                }
+            }
+            return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(p) + d);
+        };
+        std::vector<Sel> nsels;
+        for (const Sel& s : tab.buffer.selections()) {
+            nsels.push_back(Sel::range(map_pos(s.anchor), map_pos(s.head)));
+        }
+        const std::size_t primary = tab.buffer.primary_selection();
+        tab.buffer.apply_edits(edits, EditKind::Other);
+        tab.buffer.set_selections(std::move(nsels), primary);
+    }
+
+    /// 上移/下移目前行 (Ctrl+Shift+Up/Down): moves the selected lines as one undo step.
+    void move_lines(bool up) {
+        if (tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        auto& tab = active_tab();
+        std::size_t l0 = tab.buffer.line_count();
+        std::size_t l1 = 0;
+        for (const Sel& s : tab.buffer.selections()) {
+            const auto [a, b] = sel_line_span(tab, s);
+            l0 = std::min(l0, a);
+            l1 = std::max(l1, b);
+        }
+        const std::size_t count = tab.buffer.line_count();
+        if (l0 > l1 || (up && l0 == 0) || (!up && l1 + 1 >= count)) {
+            return;
+        }
+        auto block_text = [&](std::size_t a, std::size_t b) {
+            const std::size_t b0 = utf8::char_to_byte(tab.buffer.text(), tab.buffer.line_to_char(a));
+            const std::size_t e_char =
+                tab.buffer.line_to_char(b) + utf8::char_count(tab.buffer.line_text(b));
+            const std::size_t b1 = utf8::char_to_byte(tab.buffer.text(), e_char);
+            return tab.buffer.text().substr(b0, b1 - b0);
+        };
+        const std::size_t first = up ? l0 - 1 : l0;
+        const std::size_t last = up ? l1 : l1 + 1;
+        const std::string blk = block_text(l0, l1);
+        const std::string other(up ? tab.buffer.line_text(l0 - 1) : tab.buffer.line_text(l1 + 1));
+        const std::size_t start = tab.buffer.line_to_char(first);
+        const std::size_t end =
+            tab.buffer.line_to_char(last) + utf8::char_count(tab.buffer.line_text(last));
+        const std::string repl = up ? (blk + "\n" + other) : (other + "\n" + blk);
+        const std::ptrdiff_t delta = static_cast<std::ptrdiff_t>(utf8::char_count(other) + 1) *
+                                     (up ? -1 : 1);
+        std::vector<Sel> nsels;
+        for (const Sel& s : tab.buffer.selections()) {
+            auto mv = [&](std::size_t p) {
+                return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(p) + delta);
+            };
+            nsels.push_back(Sel::range(mv(s.anchor), mv(s.head)));
+        }
+        const std::size_t primary = tab.buffer.primary_selection();
+        tab.buffer.apply_edits({TextEdit{start, end, repl}}, EditKind::Other);
+        tab.buffer.set_selections(std::move(nsels), primary);
+        ensure_caret_visible();
+        sync_tabs_ui();
+    }
+
+    // ---- caret movement --------------------------------------------------------------
+    Sel move_sel(const DocumentTab& tab, const std::vector<VisualRow>* rows, Sel s, WPARAM vk,
+                 bool shift, bool ctrl, std::size_t page) const {
+        const std::size_t max_pos = tab.buffer.char_length();
+        std::size_t head = s.head;
+        std::optional<std::size_t> goal;
+        const std::size_t line = tab.buffer.char_to_line(head);
+        const std::size_t line_start = tab.buffer.line_to_char(line);
+        switch (vk) {
+        case VK_LEFT:
+            if (!shift && !s.is_empty() && !ctrl) {
+                return Sel::caret(s.start());
+            }
+            head = ctrl ? word_boundary(tab, head, false) : (head > 0 ? head - 1 : 0);
+            break;
+        case VK_RIGHT:
+            if (!shift && !s.is_empty() && !ctrl) {
+                return Sel::caret(s.end());
+            }
+            head = ctrl ? word_boundary(tab, head, true) : std::min(max_pos, head + 1);
+            break;
+        case VK_UP:
+        case VK_DOWN:
+        case VK_PRIOR:
+        case VK_NEXT: {
+            const std::size_t total = total_view_rows(rows, tab);
+            const std::size_t r = view_row_of_pos(rows, tab, head);
+            const VisualRow cur = view_row_at(rows, tab, r);
+            const std::size_t g = s.goal.value_or(cell_in_row(tab, cur, head));
+            const std::size_t step = (vk == VK_UP || vk == VK_DOWN) ? 1 : page;
+            std::size_t target = r;
+            if (vk == VK_UP || vk == VK_PRIOR) {
+                if (r == 0) {
+                    head = 0;
+                    break;
+                }
+                target = r > step ? r - step : 0;
+            } else {
+                if (r + 1 >= total) {
+                    head = max_pos;
+                    break;
+                }
+                target = std::min(total - 1, r + step);
+            }
+            head = pos_in_row(tab, view_row_at(rows, tab, target), g);
+            goal = g;
+            break;
+        }
+        case VK_HOME: {
+            if (ctrl) {
+                head = 0;
+                break;
+            }
+            const std::string_view lt = tab.buffer.line_text(line);
+            const std::size_t first_nb =
+                line_start + utf8::char_count(editor::leading_ws(lt));
+            head = (view_opts_.smart_home && head != first_nb) ? first_nb : line_start;
+            break;
+        }
+        case VK_END:
+            head = ctrl ? max_pos : line_start + utf8::char_count(tab.buffer.line_text(line));
+            break;
+        default:
+            break;
+        }
+        Sel out = shift ? Sel::range(s.anchor, head) : Sel::caret(head);
+        out.goal = goal;
+        return out;
+    }
+
+    /// Rebuilds one selection per line from the rectangular anchor/head (column mode).
+    void apply_rect_selection(DocumentTab& tab) {
+        auto& st = refresh_fold_cache(tab);
+        const std::size_t l0 = std::min(st.rect_anchor_line, st.rect_head_line);
+        const std::size_t l1 = std::min(std::max(st.rect_anchor_line, st.rect_head_line),
+                                        tab.buffer.line_count() - 1);
+        std::vector<Sel> sels;
+        std::size_t primary = 0;
+        for (std::size_t l = l0; l <= l1; ++l) {
+            if (is_line_hidden(st, l)) {
+                continue;
+            }
+            const std::string_view lt = tab.buffer.line_text(l);
+            const std::size_t c0 = tab.buffer.line_to_char(l);
+            const std::size_t a = c0 + cell_col_to_char_index(lt, st.rect_anchor_col);
+            const std::size_t h = c0 + cell_col_to_char_index(lt, st.rect_head_col);
+            if (l == st.rect_head_line) {
+                primary = sels.size();
+            }
+            sels.push_back(Sel::range(a, h));
+        }
+        if (sels.empty()) {
+            return;
+        }
+        st.rect_active = true;
+        tab.buffer.set_selections(std::move(sels), primary);
+    }
+
+    void zoom_by(int step) {
+        settings_.font_size = std::clamp(settings_.font_size + step, 9, 48);
+        rebuild_fonts();
+        sync_tabs_ui();
+    }
+
+    /// Updates the selection while the left button is held (normal / line / column drag).
+    void update_drag_selection(HWND canvas, int x, int y) {
+        auto& tab = active_tab();
+        if (tab.hex_mode) {
+            return;
+        }
+        if (drag_lines_) {
+            const auto* rows = view_rows(canvas, tab);
+            const std::size_t r = std::min(total_view_rows(rows, tab) - 1,
+                                           tab.top_line + static_cast<std::size_t>(
+                                                              std::max(0, y) / line_h_));
+            const std::size_t line =
+                (y < 0 && tab.top_line > 0) ? view_row_at(rows, tab, tab.top_line - 1).line
+                                            : view_row_at(rows, tab, r).line;
+            auto line_end_incl = [&](std::size_t l) {
+                return (l + 1 < tab.buffer.line_count()) ? tab.buffer.line_to_char(l + 1)
+                                                         : tab.buffer.char_length();
+            };
+            if (line >= drag_line_anchor_) {
+                tab.buffer.set_selections({Sel::range(tab.buffer.line_to_char(drag_line_anchor_),
+                                                      line_end_incl(line))});
+            } else {
+                tab.buffer.set_selections({Sel::range(line_end_incl(drag_line_anchor_),
+                                                      tab.buffer.line_to_char(line))});
+            }
+            return;
+        }
+        if (drag_rect_) {
+            auto& st = *tab.ed;
+            const std::size_t pos = hit_test_char_pos(canvas, tab, x, y);
+            st.rect_head_line = tab.buffer.char_to_line(pos);
+            st.rect_head_col = hit_cell_col(tab, x);
+            apply_rect_selection(tab);
+            return;
+        }
+        const std::size_t pos = hit_test_char_pos(canvas, tab, x, y);
+        tab.buffer.set_selections({Sel::range(drag_anchor_, pos)});
+    }
+
+    std::size_t hit_cell_col(const DocumentTab& tab, int x) const {
+        const int rel = std::max(0, x - text_origin_x(tab) + char_w_ / 2);
+        return (settings_.word_wrap ? 0 : tab.left_col) + static_cast<std::size_t>(rel / char_w_);
+    }
+
+    static constexpr UINT_PTR kTimerAutoScroll = 0x4E45;
+
+    void auto_scroll_tick(HWND canvas) {
+        if (!dragging_ || tabs_.empty()) {
+            ::KillTimer(canvas, kTimerAutoScroll);
+            return;
+        }
+        RECT rc{};
+        ::GetClientRect(canvas, &rc);
+        auto& tab = active_tab();
+        bool moved = false;
+        if (drag_pt_.y < 0 && tab.top_line > 0) {
+            --tab.top_line;
+            moved = true;
+        } else if (drag_pt_.y >= rc.bottom) {
+            ++tab.top_line;
+            moved = true;
+        }
+        if (!settings_.word_wrap) {
+            if (drag_pt_.x < text_origin_x(tab) && tab.left_col > 0) {
+                --tab.left_col;
+                moved = true;
+            } else if (drag_pt_.x >= rc.right) {
+                ++tab.left_col;
+                moved = true;
+            }
+        }
+        if (!moved) {
+            ::KillTimer(canvas, kTimerAutoScroll);
+            return;
+        }
+        update_scrollbars_for(canvas, tab);
+        update_drag_selection(canvas, std::clamp<int>(drag_pt_.x, 0, rc.right - 1),
+                              std::clamp<int>(drag_pt_.y, 0, rc.bottom - 1));
+        update_status_bar();
+        invalidate_canvases();
+    }
+
+    /// Mouse-down handling for the text canvas (margins, multi-click, carets, column mode).
+    void canvas_mouse_down(HWND canvas, int x, int y, WPARAM keys, bool is_dblclick) {
+        auto& tab = active_tab();
+        auto& st = refresh_fold_cache(tab);
+        const MarginLayout ml = margin_layout(tab);
+        const auto* rows = view_rows(canvas, tab);
+        const std::size_t total = total_view_rows(rows, tab);
+        const std::size_t r = std::min(
+            total - 1, tab.top_line + static_cast<std::size_t>(std::max(0, y - canvas_top_pad()) /
+                                                               line_h_));
+        const VisualRow vr = view_row_at(rows, tab, r);
+        const bool shift = (keys & MK_SHIFT) != 0;
+        const bool ctrl = (keys & MK_CONTROL) != 0;
+        const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
+        if (x < ml.total) {
+            if (x < ml.ln_w) {
+                const Sel cur = tab.buffer.selections()[tab.buffer.primary_selection()];
+                drag_line_anchor_ = shift ? tab.buffer.char_to_line(cur.anchor) : vr.line;
+                drag_lines_ = true;
+                dragging_ = true;
+                drag_rect_ = false;
+                st.rect_active = false;
+                ::SetCapture(canvas);
+                update_drag_selection(canvas, x, y);
+            } else if (x < ml.fold_x) {
+                bool unhid = false;
+                for (auto it = st.hidden_ranges.begin(); it != st.hidden_ranges.end(); ++it) {
+                    if (it->first == vr.line + 1 || it->second + 1 == vr.line) {
+                        st.hidden_ranges.erase(it);
+                        ++st.fold_version;
+                        unhid = true;
+                        break;
+                    }
+                }
+                if (!unhid && !tab.bookmarks.erase(vr.line)) {
+                    tab.bookmarks.insert(vr.line);
+                }
+            } else if (vr.line < st.fold_flags.size() && (st.fold_flags[vr.line] & 1U) != 0) {
+                toggle_fold_at_line(vr.line);
+                return;
+            }
+            update_scrollbars();
+            update_status_bar();
+            invalidate_canvases();
+            return;
+        }
+
+        const DWORD now = ::GetMessageTime() >= 0 ? static_cast<DWORD>(::GetMessageTime()) : 0;
+        if (!is_dblclick && now - last_dblclk_time_ <= ::GetDoubleClickTime() &&
+            std::abs(x - last_dblclk_pt_.x) <= ::GetSystemMetrics(SM_CXDOUBLECLK) &&
+            std::abs(y - last_dblclk_pt_.y) <= ::GetSystemMetrics(SM_CYDOUBLECLK)) {
+            last_dblclk_time_ = 0;
+            const std::size_t s0 = tab.buffer.line_to_char(vr.line);
+            const std::size_t s1 = (vr.line + 1 < tab.buffer.line_count())
+                                       ? tab.buffer.line_to_char(vr.line + 1)
+                                       : tab.buffer.char_length();
+            tab.buffer.set_selections({Sel::range(s0, s1)});
+            st.rect_active = false;
+            caret_visible_ = true;
+            sync_tabs_ui();
+            return;
+        }
+
+        const std::size_t pos = hit_test_char_pos(canvas, tab, x, y);
+        if (is_dblclick) {
+            const auto [a, b] = word_range_at(tab, pos);
+            tab.buffer.set_selections({Sel::range(a, b)});
+            last_dblclk_time_ = now;
+            last_dblclk_pt_ = POINT{x, y};
+            st.rect_active = false;
+            update_status_bar();
+            invalidate_canvases();
+            return;
+        }
+        drag_lines_ = false;
+        drag_rect_ = false;
+        if (alt) {
+            const Sel cur = tab.buffer.selections()[tab.buffer.primary_selection()];
+            if (shift && st.rect_active) {
+                // extend existing column selection
+            } else if (shift) {
+                st.rect_anchor_line = tab.buffer.char_to_line(cur.anchor);
+                st.rect_anchor_col = char_index_to_cell_col(
+                    tab.buffer.line_text(st.rect_anchor_line),
+                    cur.anchor - tab.buffer.line_to_char(st.rect_anchor_line));
+            } else {
+                st.rect_anchor_line = tab.buffer.char_to_line(pos);
+                st.rect_anchor_col = hit_cell_col(tab, x);
+            }
+            st.rect_head_line = tab.buffer.char_to_line(pos);
+            st.rect_head_col = hit_cell_col(tab, x);
+            apply_rect_selection(tab);
+            drag_rect_ = true;
+            dragging_ = true;
+            alt_drag_used_ = true;
+            ::SetCapture(canvas);
+        } else if (ctrl && view_opts_.multi_edit) {
+            auto sels = tab.buffer.selections();
+            sels.push_back(Sel::caret(pos));
+            const std::size_t primary = sels.size() - 1;
+            tab.buffer.set_selections(std::move(sels), primary);
+            st.rect_active = false;
+        } else if (shift) {
+            const Sel cur = tab.buffer.selections()[tab.buffer.primary_selection()];
+            tab.buffer.set_selections({Sel::range(cur.anchor, pos)});
+            drag_anchor_ = cur.anchor;
+            dragging_ = true;
+            st.rect_active = false;
+            ::SetCapture(canvas);
+        } else {
+            tab.buffer.set_selections({Sel::caret(pos)});
+            dragging_ = true;
+            drag_anchor_ = pos;
+            st.rect_active = false;
+            ::SetCapture(canvas);
+        }
+        caret_visible_ = true;
+        sync_tabs_ui();
+    }
+
+    void scroll_wheel(HWND canvas, int pane, int delta, bool horizontal) {
+        auto& tab = tabs_[tab_index_for_pane(pane)];
+        UINT lines = 3;
+        ::SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0);
+        if (lines == WHEEL_PAGESCROLL || lines == 0) {
+            lines = static_cast<UINT>(std::max(1, visible_line_count(canvas) - 1));
+        }
+        const int per = static_cast<int>(lines);
+        int& acc = horizontal ? hwheel_accum_ : wheel_accum_;
+        acc += delta;
+        const int steps = acc * per / WHEEL_DELTA;
+        if (steps == 0) {
+            return;
+        }
+        acc -= steps * WHEEL_DELTA / per;
+        if (horizontal) {
+            if (settings_.word_wrap) {
+                return;
+            }
+            const std::ptrdiff_t next = static_cast<std::ptrdiff_t>(tab.left_col) + steps * 2;
+            tab.left_col = static_cast<std::size_t>(std::max<std::ptrdiff_t>(0, next));
+        } else {
+            const std::ptrdiff_t next = static_cast<std::ptrdiff_t>(tab.top_line) - steps;
+            tab.top_line = static_cast<std::size_t>(std::max<std::ptrdiff_t>(0, next));
+        }
+        update_scrollbars_for(canvas, tab);
+        ::InvalidateRect(canvas, nullptr, FALSE);
+    }
+
     std::size_t char_index_to_cell_col(std::string_view line,
                                        std::size_t char_index) const noexcept {
         const std::size_t tab_w = std::max<std::size_t>(1, settings_.tab_width);
@@ -3094,43 +4348,28 @@ class MainWindow {
     }
 
     std::size_t hit_test_char_pos(HWND canvas, const DocumentTab& tab, int x, int y) const {
-        const int top_pad = dpi_scale(4);
-        const int gutter_w = compute_gutter_width(tab);
-        const int text_origin_x = gutter_w + dpi_scale(12);
-        const std::size_t row_idx =
-            tab.top_line + static_cast<std::size_t>(std::max(0, y - top_pad) / line_h_);
-
-        if (settings_.word_wrap) {
-            const auto rows =
-                tab.buffer.build_layout(current_wrap_cols(canvas, tab), settings_.tab_width);
-            if (rows.empty()) {
-                return 0;
-            }
-            const auto& vr = rows[std::min(row_idx, rows.size() - 1)];
-            const std::string_view lt = tab.buffer.line_text(vr.line);
-            const std::size_t line_c0 = tab.buffer.line_to_char(vr.line);
-            const std::size_t seg_c0 = vr.char_start - line_c0;
-            const std::size_t seg_c1 = vr.char_end - line_c0;
-            const std::size_t b0 = utf8::char_to_byte(lt, seg_c0);
-            const std::size_t b1 = utf8::char_to_byte(lt, seg_c1);
-            const std::size_t cell_col =
-                static_cast<std::size_t>(std::max(0, x - text_origin_x) / char_w_);
-            return vr.char_start + cell_col_to_char_index(lt.substr(b0, b1 - b0), cell_col);
+        const int origin = text_origin_x(tab);
+        const auto* rows = view_rows(canvas, tab);
+        const std::size_t total = total_view_rows(rows, tab);
+        std::size_t row_idx = tab.top_line;
+        if (y >= canvas_top_pad()) {
+            row_idx += static_cast<std::size_t>((y - canvas_top_pad()) / line_h_);
+        } else if (row_idx > 0) {
+            --row_idx;
         }
-
-        const std::size_t line = std::min(tab.buffer.line_count() - 1, row_idx);
-        const std::size_t cell_col =
-            tab.left_col + static_cast<std::size_t>(std::max(0, x - text_origin_x) / char_w_);
-        return tab.buffer.line_to_char(line) +
-               cell_col_to_char_index(tab.buffer.line_text(line), cell_col);
+        const VisualRow vr = view_row_at(rows, tab, std::min(row_idx, total - 1));
+        const std::size_t cell_col = (settings_.word_wrap ? 0 : tab.left_col) +
+                                     static_cast<std::size_t>(std::max(0, x - origin) / char_w_);
+        return pos_in_row(tab, vr, cell_col);
     }
 
     void draw_grid_segment(HDC hdc, int origin_x, int row_y, std::string_view seg,
                            std::size_t& cell_col, std::size_t left_col, int max_x,
-                           highlight::Rgb color) const {
+                           highlight::Rgb color, bool bold = false) const {
         if (seg.empty()) {
             return;
         }
+        const HFONT latin_font = bold ? editor_font_bold_ : editor_font_;
         const std::size_t tab_w = std::max<std::size_t>(1, settings_.tab_width);
         const int y_latin =
             row_y + std::max(0, (line_h_ - static_cast<int>(tm_latin_.tmHeight)) / 2);
@@ -3145,7 +4384,7 @@ class MainWindow {
             if (latin_run.empty()) {
                 return;
             }
-            ::SelectObject(hdc, editor_font_);
+            ::SelectObject(hdc, latin_font);
             ::TextOutW(hdc, latin_start_x, y_latin, latin_run.c_str(),
                        static_cast<int>(latin_run.size()));
             latin_run.clear();
@@ -3184,7 +4423,7 @@ class MainWindow {
                 std::string single_u8;
                 utf8::append_codepoint(single_u8, cp);
                 const std::wstring ws = to_wide(single_u8);
-                ::SelectObject(hdc, w == 2 ? cjk_font_ : editor_font_);
+                ::SelectObject(hdc, w == 2 ? cjk_font_ : latin_font);
                 SIZE sz{};
                 ::GetTextExtentPoint32W(hdc, ws.c_str(), static_cast<int>(ws.size()), &sz);
                 const int box_w = static_cast<int>(w) * char_w_;
@@ -3197,17 +4436,14 @@ class MainWindow {
         flush_latin();
     }
 
-    void paint_hex_view(HDC mem_dc, const DocumentTab& tab, const highlight::Palette& pal, int h) {
-        const int top_pad = dpi_scale(4);
+    void paint_hex_view(HDC mem_dc, const DocumentTab& tab, const editor::EditorChromeColors& th,
+                        int h) {
+        const int top_pad = canvas_top_pad();
         const int visible_rows = (h / line_h_) + 2;
         const int y_off = std::max(0, (line_h_ - static_cast<int>(tm_latin_.tmHeight)) / 2);
-        const COLORREF active_bg =
-            settings_.dark_mode ? RGB(0x26, 0x4F, 0x78) : RGB(0xB6, 0xD7, 0xFF);
-        const COLORREF companion_bg =
-            settings_.dark_mode ? RGB(0x3A, 0x4A, 0x3A) : RGB(0xE2, 0xEC, 0xF8);
 
-        GdiObjectGuard act_brush(::CreateSolidBrush(active_bg));
-        GdiObjectGuard comp_brush(::CreateSolidBrush(companion_bg));
+        GdiObjectGuard act_brush(::CreateSolidBrush(th.hex_active));
+        GdiObjectGuard comp_brush(::CreateSolidBrush(th.hex_companion));
         ::SelectObject(mem_dc, editor_font_);
 
         const int origin_x = dpi_scale(12);
@@ -3234,10 +4470,28 @@ class MainWindow {
                     static_cast<HBRUSH>(tab.hex_ascii_pane ? act_brush.get() : comp_brush.get()));
             }
 
-            ::SetTextColor(mem_dc, to_colorref(pal.plain));
+            ::SetTextColor(mem_dc, to_colorref(th.palette.plain));
             const std::wstring row_w = to_wide(tab.hex_buf->format_row(offset));
             ::TextOutW(mem_dc, origin_x, y + y_off, row_w.c_str(), static_cast<int>(row_w.size()));
         }
+    }
+
+    struct PaintSpan {
+        std::size_t b0{0};
+        std::size_t b1{0};
+        highlight::Rgb col{};
+        bool bold{false};
+    };
+
+    static void dotted_vline(HDC dc, int x, int y0, int y1, COLORREF c) {
+        for (int y = y0 + (y0 & 1); y < y1; y += 2) {
+            ::SetPixelV(dc, x, y, c);
+        }
+    }
+
+    static void solid_line(HDC dc, int x0, int y0, int x1, int y1) {
+        ::MoveToEx(dc, x0, y0, nullptr);
+        ::LineTo(dc, x1, y1);
     }
 
     void paint_canvas(HWND canvas, HDC hdc, const RECT& rc) {
@@ -3249,79 +4503,100 @@ class MainWindow {
         const int pane = (canvas == canvas_right_) ? 1 : 0;
         const auto& tab = tabs_[tab_index_for_pane(pane)];
         const bool is_focused_pane = (pane == active_pane_);
+        const auto& th = chrome();
+        const highlight::Palette& pal = th.palette;
+        const auto& opt = view_opts_;
 
         HDC mem_dc = ::CreateCompatibleDC(hdc);
         GdiObjectGuard bmp(::CreateCompatibleBitmap(hdc, w, h));
         HGDIOBJ old_bmp = ::SelectObject(mem_dc, bmp.get());
         HGDIOBJ old_font = ::SelectObject(mem_dc, editor_font_);
 
-        const highlight::Palette pal =
-            settings_.dark_mode ? highlight::one_dark_palette() : highlight::github_light_palette();
-        const COLORREF bg_col = to_colorref(pal.background);
-        const COLORREF gutter_bg =
-            settings_.dark_mode ? RGB(0x1E, 0x1E, 0x1E) : RGB(0xF6, 0xF8, 0xFA);
-        const COLORREF gutter_fg =
-            settings_.dark_mode ? RGB(0x85, 0x85, 0x85) : RGB(0x6E, 0x77, 0x81);
-        const COLORREF gutter_active_fg =
-            settings_.dark_mode ? RGB(0xE6, 0xED, 0xF3) : RGB(0x24, 0x29, 0x2F);
-        const COLORREF border_col =
-            is_focused_pane && split_view_
-                ? RGB(0x2F, 0x81, 0xF7)
-                : (settings_.dark_mode ? RGB(0x3C, 0x3C, 0x3C) : RGB(0xD0, 0xD7, 0xDE));
-        const COLORREF curline_bg =
-            settings_.dark_mode ? RGB(0x2A, 0x2D, 0x2E) : RGB(0xEE, 0xF4, 0xFC);
-        const COLORREF sel_bg = settings_.dark_mode ? RGB(0x26, 0x4F, 0x78) : RGB(0xB6, 0xD7, 0xFF);
-        const COLORREF mark_bg =
-            settings_.dark_mode ? RGB(0x3A, 0x5A, 0x3A) : RGB(0xB4, 0xF0, 0xB4);
-        const COLORREF bracket_bg =
-            settings_.dark_mode ? RGB(0x5A, 0x4A, 0x20) : RGB(0xFF, 0xD9, 0x7A);
-        const COLORREF diff_add_bg =
-            settings_.dark_mode ? RGB(0x1F, 0x4A, 0x2A) : RGB(0xD4, 0xF8, 0xD4);
-        const COLORREF diff_del_bg =
-            settings_.dark_mode ? RGB(0x5A, 0x2A, 0x2A) : RGB(0xFF, 0xD7, 0xD7);
-        const COLORREF diff_chg_bg =
-            settings_.dark_mode ? RGB(0x4A, 0x45, 0x20) : RGB(0xFF, 0xF3, 0xC4);
-
-        GdiObjectGuard bg_brush(::CreateSolidBrush(bg_col));
+        GdiObjectGuard bg_brush(::CreateSolidBrush(to_colorref(pal.background)));
         ::FillRect(mem_dc, &rc, static_cast<HBRUSH>(bg_brush.get()));
 
-        const int gutter_w = compute_gutter_width(tab);
-        const int text_origin_x = gutter_w + dpi_scale(12);
+        const MarginLayout ml = margin_layout(tab);
+        const int gutter_w = ml.total;
+        const int text_origin_x = gutter_w + dpi_scale(3);
 
-        if (gutter_w > 0) {
-            RECT gr{0, 0, gutter_w, h};
-            GdiObjectGuard gb(::CreateSolidBrush(gutter_bg));
+        if (ml.ln_w > 0) {
+            RECT gr{0, 0, ml.ln_w, h};
+            GdiObjectGuard gb(::CreateSolidBrush(th.gutter_bg));
             ::FillRect(mem_dc, &gr, static_cast<HBRUSH>(gb.get()));
         }
-
-        {
-            GdiObjectGuard bpen(
-                ::CreatePen(PS_SOLID, is_focused_pane && split_view_ ? 2 : 1, border_col));
-            HGDIOBJ op = ::SelectObject(mem_dc, bpen.get());
-            ::MoveToEx(mem_dc, 0, 0, nullptr);
-            ::LineTo(mem_dc, w, 0);
-            if (gutter_w > 0) {
-                GdiObjectGuard gpen(::CreatePen(PS_SOLID, 1,
-                                                settings_.dark_mode ? RGB(0x3C, 0x3C, 0x3C)
-                                                                    : RGB(0xD0, 0xD7, 0xDE)));
-                ::SelectObject(mem_dc, gpen.get());
-                ::MoveToEx(mem_dc, gutter_w - 1, 0, nullptr);
-                ::LineTo(mem_dc, gutter_w - 1, h);
+        if (ml.bm_w > 0) {
+            RECT gr{ml.bm_x, 0, ml.bm_x + ml.bm_w, h};
+            GdiObjectGuard gb(::CreateSolidBrush(th.symbol_margin_bg));
+            ::FillRect(mem_dc, &gr, static_cast<HBRUSH>(gb.get()));
+        }
+        if (ml.fold_w > 0) {
+            RECT gr{ml.fold_x, 0, ml.fold_x + ml.fold_w, h};
+            if (th.fold_margin_bg == th.fold_margin_bg2) {
+                GdiObjectGuard gb(::CreateSolidBrush(th.fold_margin_bg));
+                ::FillRect(mem_dc, &gr, static_cast<HBRUSH>(gb.get()));
+            } else {
+                static const WORD kChecker[8] = {0xAAAA, 0x5555, 0xAAAA, 0x5555,
+                                                 0xAAAA, 0x5555, 0xAAAA, 0x5555};
+                GdiObjectGuard pat(::CreateBitmap(8, 8, 1, 1, kChecker));
+                GdiObjectGuard pb(::CreatePatternBrush(static_cast<HBITMAP>(pat.get())));
+                const COLORREF otc = ::SetTextColor(mem_dc, th.fold_margin_bg);
+                const COLORREF obc = ::SetBkColor(mem_dc, th.fold_margin_bg2);
+                ::FillRect(mem_dc, &gr, static_cast<HBRUSH>(pb.get()));
+                ::SetTextColor(mem_dc, otc);
+                ::SetBkColor(mem_dc, obc);
             }
+        }
+        if (split_view_) {
+            GdiObjectGuard bpen(::CreatePen(PS_SOLID, is_focused_pane ? 2 : 1,
+                                            is_focused_pane ? RGB(0x2F, 0x81, 0xF7) : th.border));
+            HGDIOBJ op = ::SelectObject(mem_dc, bpen.get());
+            solid_line(mem_dc, 0, 0, w, 0);
             ::SelectObject(mem_dc, op);
         }
 
         ::SetBkMode(mem_dc, TRANSPARENT);
         if (tab.hex_mode && tab.hex_buf.has_value()) {
-            paint_hex_view(mem_dc, tab, pal, h);
+            paint_hex_view(mem_dc, tab, th, h);
         } else {
-            const int top_pad = dpi_scale(4);
-            const int visible_rows = (h / line_h_) + 2;
-            const auto& sels = tab.buffer.selections();
-            const Sel primary_sel = sels[tab.buffer.primary_selection()];
-            const std::size_t caret_line = tab.buffer.char_to_line(primary_sel.head);
+            paint_text_rows(canvas, mem_dc, tab, pane, is_focused_pane, th, opt, ml, text_origin_x,
+                            w, h);
+        }
 
-            std::optional<std::pair<std::size_t, std::size_t>> bracket_pair;
+        ::BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
+        ::SelectObject(mem_dc, old_font);
+        ::SelectObject(mem_dc, old_bmp);
+        ::DeleteDC(mem_dc);
+    }
+
+    void paint_text_rows(HWND canvas, HDC mem_dc, const DocumentTab& tab, int pane,
+                         bool is_focused_pane, const editor::EditorChromeColors& th,
+                         const editor::EditorViewOptions& opt, const MarginLayout& ml,
+                         int text_origin_x, int w, int h) {
+        const highlight::Palette& pal = th.palette;
+        const int gutter_w = ml.total;
+        const int top_pad = canvas_top_pad();
+        const int visible_rows = (h / line_h_) + 2;
+        const std::size_t tab_w = std::max<std::size_t>(1, settings_.tab_width);
+        auto& st = refresh_fold_cache(tab);
+        refresh_marks(tab);
+        const auto* rows = view_rows(canvas, tab);
+        const std::size_t total_rows = total_view_rows(rows, tab);
+        const std::size_t line_count = tab.buffer.line_count();
+        const auto& sels = tab.buffer.selections();
+        const Sel primary_sel = sels[tab.buffer.primary_selection()];
+        const std::size_t caret_line = tab.buffer.char_to_line(primary_sel.head);
+        const int left = static_cast<int>(tab.left_col);
+        auto cell_x = [&](std::size_t col) {
+            return text_origin_x + (static_cast<int>(col) - left) * char_w_;
+        };
+
+        // --- brace matching ---
+        auto is_brace = [](char32_t c) {
+            return c == U'(' || c == U')' || c == U'[' || c == U']' || c == U'{' || c == U'}';
+        };
+        std::optional<std::pair<std::size_t, std::size_t>> bracket_pair;
+        std::optional<std::size_t> bad_brace;
+        if (opt.brace_highlight && sels.size() == 1) {
             if (const auto m = tab.buffer.find_matching_bracket(primary_sel.head); m.has_value()) {
                 bracket_pair = {primary_sel.head, *m};
             } else if (primary_sel.head > 0) {
@@ -3330,268 +4605,510 @@ class MainWindow {
                     bracket_pair = {primary_sel.head - 1, *m2};
                 }
             }
-
-            std::string mark_needle;
-            if (!primary_sel.is_empty() && (primary_sel.end() - primary_sel.start()) >= 2 &&
-                (primary_sel.end() - primary_sel.start()) <= 64) {
-                const std::size_t b0 = utf8::char_to_byte(tab.buffer.text(), primary_sel.start());
-                const std::size_t b1 = utf8::char_to_byte(tab.buffer.text(), primary_sel.end());
-                const std::string_view sv = std::string_view{tab.buffer.text()}.substr(b0, b1 - b0);
-                if (sv.find('\n') == std::string_view::npos &&
-                    sv.find(' ') == std::string_view::npos) {
-                    mark_needle = std::string(sv);
+            if (!bracket_pair) {
+                if (is_brace(char_at(tab, primary_sel.head))) {
+                    bad_brace = primary_sel.head;
+                } else if (primary_sel.head > 0 && is_brace(char_at(tab, primary_sel.head - 1))) {
+                    bad_brace = primary_sel.head - 1;
                 }
             }
-
-            GdiObjectGuard cur_brush(::CreateSolidBrush(curline_bg));
-            GdiObjectGuard sel_brush(::CreateSolidBrush(sel_bg));
-            GdiObjectGuard mark_brush(::CreateSolidBrush(mark_bg));
-            GdiObjectGuard brk_brush(::CreateSolidBrush(bracket_bg));
-            GdiObjectGuard add_brush(::CreateSolidBrush(diff_add_bg));
-            GdiObjectGuard del_brush(::CreateSolidBrush(diff_del_bg));
-            GdiObjectGuard chg_brush(::CreateSolidBrush(diff_chg_bg));
-            GdiObjectGuard bm_brush(::CreateSolidBrush(RGB(0x2F, 0x81, 0xF7)));
-            GdiObjectGuard bm_pen(::CreatePen(PS_SOLID, 1, RGB(0x2F, 0x81, 0xF7)));
-
-            const auto& diff_map = (pane == 0) ? diff_left_tags_ : diff_right_tags_;
-
-            std::vector<VisualRow> layout_rows;
-            if (settings_.word_wrap) {
-                layout_rows =
-                    tab.buffer.build_layout(current_wrap_cols(canvas, tab), settings_.tab_width);
+        }
+        std::optional<std::size_t> guide_col;
+        std::size_t guide_l0 = 0;
+        std::size_t guide_l1 = 0;
+        if (bracket_pair && opt.show_indent_guides) {
+            const std::size_t pa = std::min(bracket_pair->first, bracket_pair->second);
+            const std::size_t pb = std::max(bracket_pair->first, bracket_pair->second);
+            guide_l0 = tab.buffer.char_to_line(pa);
+            guide_l1 = tab.buffer.char_to_line(pb);
+            if (guide_l1 > guide_l0 + 1) {
+                const std::size_t ca = char_index_to_cell_col(tab.buffer.line_text(guide_l0),
+                                                              pa - tab.buffer.line_to_char(guide_l0));
+                const std::size_t cb = char_index_to_cell_col(tab.buffer.line_text(guide_l1),
+                                                              pb - tab.buffer.line_to_char(guide_l1));
+                guide_col = std::min(ca, cb);
             }
+        }
 
-            for (int r = 0; r < visible_rows; ++r) {
-                const std::size_t row_idx = tab.top_line + static_cast<std::size_t>(r);
-                VisualRow vr{};
-                if (settings_.word_wrap) {
-                    if (row_idx >= layout_rows.size()) {
-                        break;
-                    }
-                    vr = layout_rows[row_idx];
-                } else {
-                    if (row_idx >= tab.buffer.line_count()) {
-                        break;
-                    }
-                    const std::size_t c0 = tab.buffer.line_to_char(row_idx);
-                    vr = VisualRow{row_idx, c0,
-                                   c0 + utf8::char_count(tab.buffer.line_text(row_idx)), false};
+        // --- smart highlight needle (whole word) ---
+        std::string mark_needle;
+        if (opt.smart_highlight && !primary_sel.is_empty() &&
+            (primary_sel.end() - primary_sel.start()) <= 64 &&
+            tab.buffer.char_to_line(primary_sel.start()) ==
+                tab.buffer.char_to_line(primary_sel.end())) {
+            const auto [wa, wb] = word_range_at(tab, primary_sel.start());
+            if (wa == primary_sel.start() && wb == primary_sel.end() &&
+                is_word_codepoint(char_at(tab, wa))) {
+                mark_needle = selected_text_or_word(tab);
+            }
+        }
+        auto is_word_byte_at = [](std::string_view s, std::size_t b) {
+            const auto c = static_cast<unsigned char>(s[b]);
+            return c >= 0x80 || std::isalnum(c) != 0 || c == '_';
+        };
+
+        GdiObjectGuard cur_brush(::CreateSolidBrush(th.current_line));
+        GdiObjectGuard sel_brush(::CreateSolidBrush(th.selection));
+        GdiObjectGuard smart_brush(::CreateSolidBrush(th.smart_hl));
+        GdiObjectGuard add_brush(::CreateSolidBrush(th.diff_add));
+        GdiObjectGuard del_brush(::CreateSolidBrush(th.diff_del));
+        GdiObjectGuard chg_brush(::CreateSolidBrush(th.diff_chg));
+        GdiObjectGuard bm_brush(::CreateSolidBrush(th.bookmark_fill));
+        GdiObjectGuard bm_pen(::CreatePen(PS_SOLID, 1, th.bookmark_edge));
+        GdiObjectGuard hid_brush(::CreateSolidBrush(th.hidden_marker));
+        GdiObjectGuard hid_pen(::CreatePen(PS_SOLID, 1, th.hidden_marker));
+        GdiObjectGuard fold_pen(::CreatePen(PS_SOLID, 1, th.fold_marker_fg));
+        GdiObjectGuard fold_box_brush(::CreateSolidBrush(th.fold_marker_bg));
+        GdiObjectGuard rule_pen(::CreatePen(PS_SOLID, 1, th.fold_rule));
+        GdiObjectGuard edge_pen(::CreatePen(PS_SOLID, 1, th.edge_line));
+        GdiObjectGuard ws_pen(::CreatePen(PS_SOLID, 1, th.whitespace_fg));
+        GdiObjectGuard ws_brush(::CreateSolidBrush(th.whitespace_fg));
+        GdiObjectGuard eol_brush(::CreateSolidBrush(th.eol_box_bg));
+        GdiObjectGuard caret_brush(::CreateSolidBrush(th.caret));
+        std::array<GdiObjectGuard, 5> mark_brushes{
+            GdiObjectGuard(::CreateSolidBrush(th.mark_styles[0])),
+            GdiObjectGuard(::CreateSolidBrush(th.mark_styles[1])),
+            GdiObjectGuard(::CreateSolidBrush(th.mark_styles[2])),
+            GdiObjectGuard(::CreateSolidBrush(th.mark_styles[3])),
+            GdiObjectGuard(::CreateSolidBrush(th.mark_styles[4]))};
+        GdiObjectGuard eol_font(
+            opt.show_eol ? ::CreateFontW(-std::max(dpi_scale(8), line_h_ * 9 / 20), 0, 0, 0,
+                                         FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                                         OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
+                                         CLEARTYPE_QUALITY, DEFAULT_PITCH | FF_SWISS, L"Segoe UI")
+                         : nullptr);
+        const wchar_t* eol_label = tab.eol == file_io::Eol::Crlf ? L"CRLF"
+                                   : tab.eol == file_io::Eol::Lf ? L"LF"
+                                                                 : L"CR";
+
+        const auto& diff_map = (pane == 0) ? diff_left_tags_ : diff_right_tags_;
+        const bool show_ws = opt.show_whitespace;
+
+        auto line_indent_cells = [&](std::size_t line, bool& blank) {
+            const std::string_view lt = tab.buffer.line_text(line);
+            const std::string_view ws = editor::leading_ws(lt);
+            blank = ws.size() == lt.size();
+            return char_index_to_cell_col(lt, ws.size());
+        };
+
+        for (int r = 0; r < visible_rows; ++r) {
+            const std::size_t row_idx = tab.top_line + static_cast<std::size_t>(r);
+            if (row_idx >= total_rows) {
+                break;
+            }
+            const VisualRow vr = view_row_at(rows, tab, row_idx);
+            const int y = top_pad + r * line_h_;
+            const int mid_y = y + line_h_ / 2;
+            const bool is_cur_line = (vr.line == caret_line);
+            const std::string_view full_line = tab.buffer.line_text(vr.line);
+            const std::size_t line_c0 = tab.buffer.line_to_char(vr.line);
+            const std::size_t line_c1 = line_c0 + utf8::char_count(full_line);
+            const bool last_row_of_line = vr.char_end >= line_c1;
+            const bool has_newline = vr.line + 1 < line_count;
+            const std::uint8_t fflags =
+                vr.line < st.fold_flags.size() ? st.fold_flags[vr.line] : std::uint8_t{0};
+            const int fdepth = vr.line < st.fold_depth.size() ? st.fold_depth[vr.line] : 0;
+            const bool is_header = (fflags & 1U) != 0;
+            const bool is_collapsed = is_header && st.collapsed.contains(vr.line);
+
+            // ---------------- margins ----------------
+            if (ml.ln_w > 0 && !vr.is_continuation) {
+                ::SelectObject(mem_dc, editor_font_);
+                ::SetTextColor(mem_dc, is_cur_line ? th.gutter_active_fg : th.gutter_fg);
+                const std::wstring lnum = std::to_wstring(vr.line + 1);
+                RECT nr{0, y, ml.ln_w - dpi_scale(4), y + line_h_};
+                ::DrawTextW(mem_dc, lnum.c_str(), static_cast<int>(lnum.size()), &nr,
+                            DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+            }
+            if (ml.bm_w > 0 && !vr.is_continuation) {
+                const int cx = ml.bm_x + ml.bm_w / 2;
+                if (tab.bookmarks.contains(vr.line)) {
+                    const int rad = std::max(4, dpi_scale(5));
+                    HGDIOBJ ob = ::SelectObject(mem_dc, bm_brush.get());
+                    HGDIOBJ op = ::SelectObject(mem_dc, bm_pen.get());
+                    ::Ellipse(mem_dc, cx - rad, mid_y - rad, cx + rad + 1, mid_y + rad + 1);
+                    ::SelectObject(mem_dc, op);
+                    ::SelectObject(mem_dc, ob);
                 }
-
-                const int y = top_pad + r * line_h_;
-                const bool is_cur_line = (vr.line == caret_line);
-
-                if (diff_mode_) {
-                    if (const auto dit = diff_map.find(vr.line); dit != diff_map.end()) {
-                        RECT lr{gutter_w, y, w, y + line_h_};
-                        HBRUSH b = static_cast<HBRUSH>(chg_brush.get());
-                        if (dit->second == workspace::DiffTag::Added) {
-                            b = static_cast<HBRUSH>(add_brush.get());
-                        } else if (dit->second == workspace::DiffTag::Deleted) {
-                            b = static_cast<HBRUSH>(del_brush.get());
+                for (const auto& [ha, hb] : st.hidden_ranges) {
+                    const int s = std::max(3, dpi_scale(4));
+                    HGDIOBJ ob = ::SelectObject(mem_dc, hid_brush.get());
+                    HGDIOBJ op = ::SelectObject(mem_dc, hid_pen.get());
+                    if (ha > 0 && ha - 1 == vr.line) {
+                        const POINT pts[3] = {{cx - s, y + line_h_ - s - 1},
+                                              {cx + s, y + line_h_ - s - 1},
+                                              {cx, y + line_h_ - 1}};
+                        ::Polygon(mem_dc, pts, 3);
+                    }
+                    if (hb + 1 == vr.line) {
+                        const POINT pts[3] = {{cx - s, y + s}, {cx + s, y + s}, {cx, y}};
+                        ::Polygon(mem_dc, pts, 3);
+                    }
+                    ::SelectObject(mem_dc, op);
+                    ::SelectObject(mem_dc, ob);
+                }
+            }
+            if (ml.fold_w > 0) {
+                const int fx = ml.fold_x + ml.fold_w / 2;
+                const int bs = std::max(4, dpi_scale(4));
+                HGDIOBJ op = ::SelectObject(mem_dc, fold_pen.get());
+                if (!vr.is_continuation && is_header) {
+                    if (fdepth > 0) {
+                        solid_line(mem_dc, fx, y, fx, mid_y - bs);
+                    }
+                    HGDIOBJ ob = ::SelectObject(mem_dc, fold_box_brush.get());
+                    ::Rectangle(mem_dc, fx - bs, mid_y - bs, fx + bs + 1, mid_y + bs + 1);
+                    ::SelectObject(mem_dc, ob);
+                    solid_line(mem_dc, fx - bs + 2, mid_y, fx + bs - 1, mid_y);
+                    if (is_collapsed) {
+                        solid_line(mem_dc, fx, mid_y - bs + 2, fx, mid_y + bs - 1);
+                        if (fdepth > 0) {
+                            solid_line(mem_dc, fx, mid_y + bs + 1, fx, y + line_h_);
                         }
-                        ::FillRect(mem_dc, &lr, b);
-                    } else if (is_cur_line) {
-                        RECT lr{gutter_w, y, w, y + line_h_};
-                        ::FillRect(mem_dc, &lr, static_cast<HBRUSH>(cur_brush.get()));
+                    } else {
+                        solid_line(mem_dc, fx, mid_y + bs + 1, fx, y + line_h_);
                     }
-                } else if (is_cur_line) {
+                } else if (!vr.is_continuation && fdepth > 0) {
+                    if ((fflags & 2U) != 0) {
+                        solid_line(mem_dc, fx, y, fx, mid_y);
+                        solid_line(mem_dc, fx, mid_y, ml.fold_x + ml.fold_w - dpi_scale(2), mid_y);
+                        if (fdepth > 1) {
+                            solid_line(mem_dc, fx, mid_y, fx, y + line_h_);
+                        }
+                    } else {
+                        solid_line(mem_dc, fx, y, fx, y + line_h_);
+                    }
+                } else if (vr.is_continuation &&
+                           ((is_header && !is_collapsed) ||
+                            (fdepth > 0 && !((fflags & 2U) != 0 && fdepth <= 1)))) {
+                    solid_line(mem_dc, fx, y, fx, y + line_h_);
+                }
+                ::SelectObject(mem_dc, op);
+            }
+
+            // ---------------- text area ----------------
+            const int saved_dc = ::SaveDC(mem_dc);
+            ::IntersectClipRect(mem_dc, gutter_w, y, w, y + line_h_);
+
+            bool diff_painted = false;
+            if (diff_mode_) {
+                if (const auto dit = diff_map.find(vr.line); dit != diff_map.end()) {
                     RECT lr{gutter_w, y, w, y + line_h_};
-                    ::FillRect(mem_dc, &lr, static_cast<HBRUSH>(cur_brush.get()));
-                }
-
-                if (gutter_w > 0 && !vr.is_continuation) {
-                    if (tab.bookmarks.contains(vr.line)) {
-                        const int rad = std::max(3, dpi_scale(4));
-                        const int cx = dpi_scale(10);
-                        const int cy = y + line_h_ / 2;
-                        HGDIOBJ ob = ::SelectObject(mem_dc, bm_brush.get());
-                        HGDIOBJ op = ::SelectObject(mem_dc, bm_pen.get());
-                        ::Ellipse(mem_dc, cx - rad, cy - rad, cx + rad, cy + rad);
-                        ::SelectObject(mem_dc, op);
-                        ::SelectObject(mem_dc, ob);
+                    HBRUSH b = static_cast<HBRUSH>(chg_brush.get());
+                    if (dit->second == workspace::DiffTag::Added) {
+                        b = static_cast<HBRUSH>(add_brush.get());
+                    } else if (dit->second == workspace::DiffTag::Deleted) {
+                        b = static_cast<HBRUSH>(del_brush.get());
                     }
-                    ::SelectObject(mem_dc, is_cur_line ? editor_font_bold_ : editor_font_);
-                    ::SetTextColor(mem_dc, is_cur_line ? gutter_active_fg : gutter_fg);
-                    const std::wstring lnum = std::to_wstring(vr.line + 1);
-                    RECT nr{dpi_scale(18), y, gutter_w - dpi_scale(10), y + line_h_};
-                    ::DrawTextW(mem_dc, lnum.c_str(), static_cast<int>(lnum.size()), &nr,
-                                DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+                    ::FillRect(mem_dc, &lr, b);
+                    diff_painted = true;
                 }
+            }
+            if (!diff_painted && is_cur_line && opt.highlight_current_line) {
+                RECT lr{gutter_w, y, w, y + line_h_};
+                ::FillRect(mem_dc, &lr, static_cast<HBRUSH>(cur_brush.get()));
+            }
 
-                const std::string_view full_line = tab.buffer.line_text(vr.line);
-                const std::size_t line_c0 = tab.buffer.line_to_char(vr.line);
-                const std::size_t seg_c0 = vr.char_start - line_c0;
-                const std::size_t seg_c1 = vr.char_end - line_c0;
-                const std::size_t seg_b0 = utf8::char_to_byte(full_line, seg_c0);
-                const std::size_t seg_b1 = utf8::char_to_byte(full_line, seg_c1);
-                const std::string_view seg_line = full_line.substr(seg_b0, seg_b1 - seg_b0);
+            const std::size_t seg_c0 = vr.char_start - line_c0;
+            const std::size_t seg_c1 = vr.char_end - line_c0;
+            const std::size_t seg_b0 = utf8::char_to_byte(full_line, seg_c0);
+            const std::size_t seg_b1 = utf8::char_to_byte(full_line, seg_c1);
+            const std::string_view seg_line = full_line.substr(seg_b0, seg_b1 - seg_b0);
+            auto fill_chars = [&](std::size_t c0, std::size_t c1, HBRUSH b, int extra = 0) {
+                const std::size_t col0 = char_index_to_cell_col(seg_line, c0);
+                const std::size_t col1 = char_index_to_cell_col(seg_line, c1);
+                RECT fr{cell_x(col0), y, cell_x(col1) + extra, y + line_h_};
+                if (fr.right > fr.left) {
+                    ::FillRect(mem_dc, &fr, b);
+                }
+            };
 
-                const int saved_dc = ::SaveDC(mem_dc);
-                ::IntersectClipRect(mem_dc, gutter_w, y, w, y + line_h_);
+            // mark styles 1..5
+            for (std::size_t s = 0; s < 5; ++s) {
+                const auto& mr = st.mark_ranges[s];
+                if (mr.empty()) {
+                    continue;
+                }
+                auto it = std::partition_point(mr.begin(), mr.end(), [&](const auto& p) {
+                    return p.first < vr.char_start;
+                });
+                while (it != mr.begin() && std::prev(it)->second > vr.char_start) {
+                    --it;
+                }
+                for (; it != mr.end() && it->first < vr.char_end; ++it) {
+                    const std::size_t a = std::max(it->first, vr.char_start) - vr.char_start;
+                    const std::size_t b = std::min(it->second, vr.char_end) - vr.char_start;
+                    fill_chars(a, b, static_cast<HBRUSH>(mark_brushes[s].get()));
+                }
+            }
 
-                if (!mark_needle.empty()) {
-                    std::size_t find_pos = 0;
-                    while ((find_pos = seg_line.find(mark_needle, find_pos)) !=
-                           std::string_view::npos) {
-                        const std::size_t mc0 = utf8::byte_to_char(seg_line, find_pos);
-                        const std::size_t mc1 =
-                            utf8::byte_to_char(seg_line, find_pos + mark_needle.size());
-                        const std::size_t col0 = char_index_to_cell_col(seg_line, mc0);
-                        const std::size_t col1 = char_index_to_cell_col(seg_line, mc1);
-                        RECT mr{
-                            text_origin_x +
-                                (static_cast<int>(col0) - static_cast<int>(tab.left_col)) * char_w_,
-                            y,
-                            text_origin_x +
-                                (static_cast<int>(col1) - static_cast<int>(tab.left_col)) * char_w_,
-                            y + line_h_};
-                        ::FillRect(mem_dc, &mr, static_cast<HBRUSH>(mark_brush.get()));
-                        find_pos += mark_needle.size();
+            // smart highlight
+            if (!mark_needle.empty()) {
+                std::size_t find_pos = 0;
+                while ((find_pos = seg_line.find(mark_needle, find_pos)) !=
+                       std::string_view::npos) {
+                    const std::size_t end_b = find_pos + mark_needle.size();
+                    const bool whole = (find_pos == 0 || !is_word_byte_at(seg_line, find_pos - 1)) &&
+                                       (end_b >= seg_line.size() || !is_word_byte_at(seg_line, end_b));
+                    if (whole) {
+                        fill_chars(utf8::byte_to_char(seg_line, find_pos),
+                                   utf8::byte_to_char(seg_line, end_b),
+                                   static_cast<HBRUSH>(smart_brush.get()));
                     }
+                    find_pos = end_b;
                 }
+            }
 
-                if (bracket_pair.has_value()) {
-                    for (const std::size_t bp : {bracket_pair->first, bracket_pair->second}) {
-                        if (bp >= vr.char_start && bp < vr.char_end) {
-                            const std::size_t col0 =
-                                char_index_to_cell_col(seg_line, bp - vr.char_start);
-                            RECT br{text_origin_x +
-                                        (static_cast<int>(col0) - static_cast<int>(tab.left_col)) *
-                                            char_w_,
-                                    y,
-                                    text_origin_x + (static_cast<int>(col0 + 1) -
-                                                     static_cast<int>(tab.left_col)) *
-                                                        char_w_,
-                                    y + line_h_};
-                            ::FillRect(mem_dc, &br, static_cast<HBRUSH>(brk_brush.get()));
+            // selections (grey band; text keeps its syntax colours)
+            for (const Sel& sel : sels) {
+                if (sel.is_empty()) {
+                    continue;
+                }
+                const bool covers_eol =
+                    last_row_of_line && has_newline && sel.end() > vr.char_end;
+                if (sel.end() > vr.char_start && sel.start() < vr.char_end) {
+                    const std::size_t s0 = std::max(sel.start(), vr.char_start) - vr.char_start;
+                    const std::size_t s1 = std::min(sel.end(), vr.char_end) - vr.char_start;
+                    fill_chars(s0, s1, static_cast<HBRUSH>(sel_brush.get()),
+                               covers_eol ? char_w_ : 0);
+                } else if (covers_eol && sel.start() <= vr.char_end) {
+                    fill_chars(vr.char_end - vr.char_start, vr.char_end - vr.char_start,
+                               static_cast<HBRUSH>(sel_brush.get()), char_w_);
+                }
+            }
+
+            // indent guides
+            if (opt.show_indent_guides && !vr.is_continuation) {
+                bool blank = false;
+                std::size_t indent = line_indent_cells(vr.line, blank);
+                if (blank) {
+                    indent = 0;
+                    for (std::size_t l = vr.line + 1; l < line_count && l < vr.line + 200; ++l) {
+                        bool b2 = false;
+                        const std::size_t ind2 = line_indent_cells(l, b2);
+                        if (!b2) {
+                            indent = ind2;
+                            break;
                         }
                     }
                 }
-
-                for (const Sel& sel : sels) {
-                    if (!sel.is_empty() && sel.end() > vr.char_start && sel.start() < vr.char_end) {
-                        const std::size_t s0 = std::max(sel.start(), vr.char_start) - vr.char_start;
-                        const std::size_t s1 = std::min(sel.end(), vr.char_end) - vr.char_start;
-                        const std::size_t col0 = char_index_to_cell_col(seg_line, s0);
-                        const std::size_t col1 = char_index_to_cell_col(seg_line, s1);
-                        RECT sr{
-                            text_origin_x +
-                                (static_cast<int>(col0) - static_cast<int>(tab.left_col)) * char_w_,
-                            y,
-                            text_origin_x +
-                                (static_cast<int>(col1) - static_cast<int>(tab.left_col)) * char_w_,
-                            y + line_h_};
-                        if (sr.right > sr.left) {
-                            ::FillRect(mem_dc, &sr, static_cast<HBRUSH>(sel_brush.get()));
-                        }
-                    }
+                for (std::size_t c = tab_w; c < indent; c += tab_w) {
+                    dotted_vline(mem_dc, cell_x(c), y, y + line_h_, th.indent_guide);
                 }
+                if (guide_col && vr.line > guide_l0 && vr.line < guide_l1 &&
+                    (*guide_col < indent || *guide_col == 0 || blank)) {
+                    dotted_vline(mem_dc, cell_x(*guide_col), y, y + line_h_,
+                                 th.indent_guide_active);
+                }
+            }
 
+            // edge line
+            if (opt.edge_column > 0 && !settings_.word_wrap) {
+                HGDIOBJ op = ::SelectObject(mem_dc, edge_pen.get());
+                const int ex = cell_x(static_cast<std::size_t>(opt.edge_column));
+                solid_line(mem_dc, ex, y, ex, y + line_h_);
+                ::SelectObject(mem_dc, op);
+            }
+
+            // text: token spans with brace overrides
+            std::vector<PaintSpan> spans;
+            {
                 const auto toks = highlight::tokenize_line(tab.language, full_line);
-                std::size_t cell_col = 0;
-                std::size_t byte_cursor = seg_b0;
+                std::size_t cursor = seg_b0;
                 for (const auto& tok : toks) {
                     const std::size_t t0 = std::max(tok.start, seg_b0);
                     const std::size_t t1 = std::min(tok.start + tok.length, seg_b1);
                     if (t1 <= t0) {
                         continue;
                     }
-                    if (t0 > byte_cursor) {
-                        draw_grid_segment(mem_dc, text_origin_x, y,
-                                          full_line.substr(byte_cursor, t0 - byte_cursor), cell_col,
-                                          tab.left_col, w, pal.plain);
+                    if (t0 > cursor) {
+                        spans.push_back(PaintSpan{cursor, t0, pal.plain, false});
                     }
-                    highlight::Rgb col = pal.plain;
+                    PaintSpan sp{t0, t1, pal.plain, false};
                     switch (tok.kind) {
                     case highlight::TokenKind::Keyword:
-                        col = pal.keyword;
+                        sp.col = pal.keyword;
+                        sp.bold = th.bold_keywords;
                         break;
                     case highlight::TokenKind::Type:
-                        col = pal.type;
+                        sp.col = pal.type;
                         break;
                     case highlight::TokenKind::String:
-                        col = pal.string_lit;
+                        sp.col = pal.string_lit;
                         break;
                     case highlight::TokenKind::Comment:
-                        col = pal.comment;
+                        sp.col = pal.comment;
                         break;
                     case highlight::TokenKind::Number:
-                        col = pal.number;
+                        sp.col = pal.number;
                         break;
                     case highlight::TokenKind::Preprocessor:
-                        col = pal.preprocessor;
+                        sp.col = pal.preprocessor;
+                        break;
+                    case highlight::TokenKind::Operator:
+                        sp.col = th.bold_operators ? pal.op : pal.plain;
+                        sp.bold = th.bold_operators;
                         break;
                     default:
-                        col = pal.plain;
                         break;
                     }
-                    draw_grid_segment(mem_dc, text_origin_x, y, full_line.substr(t0, t1 - t0),
-                                      cell_col, tab.left_col, w, col);
-                    byte_cursor = t1;
+                    spans.push_back(sp);
+                    cursor = t1;
                 }
-                if (byte_cursor < seg_b1) {
-                    draw_grid_segment(mem_dc, text_origin_x, y,
-                                      full_line.substr(byte_cursor, seg_b1 - byte_cursor), cell_col,
-                                      tab.left_col, w, pal.plain);
+                if (cursor < seg_b1) {
+                    spans.push_back(PaintSpan{cursor, seg_b1, pal.plain, false});
                 }
-
-                if (spell_check_enabled_ &&
-                    (tab.language == "plain" || tab.language == "markdown")) {
-                    const auto errs = spell_.check_line(seg_line);
-                    if (!errs.empty()) {
-                        GdiObjectGuard sp_pen(::CreatePen(
-                            PS_DOT, 1,
-                            settings_.dark_mode ? RGB(0xF8, 0x51, 0x49) : RGB(0xD1, 0x24, 0x2F)));
-                        HGDIOBJ op = ::SelectObject(mem_dc, sp_pen.get());
-                        const int uy = y + line_h_ - dpi_scale(2);
-                        for (const auto& ms : errs) {
-                            const std::size_t mc0 = utf8::byte_to_char(seg_line, ms.byte_start);
-                            const std::size_t mc1 = utf8::byte_to_char(seg_line, ms.byte_end);
-                            const int x0 =
-                                text_origin_x +
-                                (static_cast<int>(char_index_to_cell_col(seg_line, mc0)) -
-                                 static_cast<int>(tab.left_col)) *
-                                    char_w_;
-                            const int x1 =
-                                text_origin_x +
-                                (static_cast<int>(char_index_to_cell_col(seg_line, mc1)) -
-                                 static_cast<int>(tab.left_col)) *
-                                    char_w_;
-                            ::MoveToEx(mem_dc, x0, uy, nullptr);
-                            ::LineTo(mem_dc, x1, uy);
-                        }
-                        ::SelectObject(mem_dc, op);
+                auto override_char = [&](std::size_t pos, COLORREF c) {
+                    if (pos < vr.char_start || pos >= vr.char_end) {
+                        return;
                     }
+                    const std::size_t b = utf8::char_to_byte(full_line, pos - line_c0);
+                    const highlight::Rgb rgbc{GetRValue(c), GetGValue(c), GetBValue(c)};
+                    for (std::size_t i = 0; i < spans.size(); ++i) {
+                        PaintSpan sp = spans[i];
+                        if (b < sp.b0 || b >= sp.b1) {
+                            continue;
+                        }
+                        std::vector<PaintSpan> parts;
+                        if (b > sp.b0) {
+                            parts.push_back(PaintSpan{sp.b0, b, sp.col, sp.bold});
+                        }
+                        parts.push_back(PaintSpan{b, b + 1, rgbc, true});
+                        if (b + 1 < sp.b1) {
+                            parts.push_back(PaintSpan{b + 1, sp.b1, sp.col, sp.bold});
+                        }
+                        spans.erase(spans.begin() + static_cast<std::ptrdiff_t>(i));
+                        spans.insert(spans.begin() + static_cast<std::ptrdiff_t>(i), parts.begin(),
+                                     parts.end());
+                        break;
+                    }
+                };
+                if (bracket_pair) {
+                    override_char(bracket_pair->first, th.brace_fg);
+                    override_char(bracket_pair->second, th.brace_fg);
                 }
+                if (bad_brace) {
+                    override_char(*bad_brace, th.brace_bad_fg);
+                }
+            }
+            std::size_t cell_col = 0;
+            for (const auto& sp : spans) {
+                draw_grid_segment(mem_dc, text_origin_x, y, full_line.substr(sp.b0, sp.b1 - sp.b0),
+                                  cell_col, tab.left_col, w, sp.col, sp.bold);
+            }
+            const std::size_t end_col = cell_col;
 
-                if (caret_visible_ && is_focused_pane) {
-                    GdiObjectGuard caret_brush(::CreateSolidBrush(to_colorref(pal.plain)));
-                    for (const Sel& sel : sels) {
-                        if (sel.head >= vr.char_start && sel.head <= vr.char_end &&
-                            !(vr.is_continuation && sel.head == vr.char_start)) {
-                            const std::size_t caret_col =
-                                char_index_to_cell_col(seg_line, sel.head - vr.char_start);
-                            const int cx = text_origin_x + (static_cast<int>(caret_col) -
-                                                            static_cast<int>(tab.left_col)) *
-                                                               char_w_;
-                            if (cx >= gutter_w && cx < w) {
-                                const int cw =
-                                    overwrite_mode_ ? char_w_ : std::max(2, dpi_scale(2));
-                                RECT cr{cx, y + dpi_scale(2), cx + cw, y + line_h_ - dpi_scale(2)};
+            // whitespace symbols
+            if (show_ws) {
+                std::size_t pos = 0;
+                std::size_t col = 0;
+                HGDIOBJ op = ::SelectObject(mem_dc, ws_pen.get());
+                const int dot = std::max(1, dpi_scale(2)) ;
+                while (pos < seg_line.size()) {
+                    const char32_t cp = utf8::next_codepoint(seg_line, pos);
+                    const std::size_t cw =
+                        (cp == U'\t') ? (tab_w - (col % tab_w)) : utf8::char_width(cp);
+                    if (cp == U' ') {
+                        const int dx = cell_x(col) + char_w_ / 2 - dot / 2;
+                        RECT dr{dx, mid_y - dot / 2, dx + dot, mid_y - dot / 2 + dot};
+                        ::FillRect(mem_dc, &dr, static_cast<HBRUSH>(ws_brush.get()));
+                    } else if (cp == U'\t') {
+                        const int x0 = cell_x(col) + dpi_scale(2);
+                        const int x1 = cell_x(col + cw) - dpi_scale(2);
+                        const int ah = std::max(2, dpi_scale(3));
+                        solid_line(mem_dc, x0, mid_y, x1, mid_y);
+                        solid_line(mem_dc, x1, mid_y, x1 - ah, mid_y - ah);
+                        solid_line(mem_dc, x1, mid_y, x1 - ah, mid_y + ah);
+                    }
+                    col += cw;
+                }
+                ::SelectObject(mem_dc, op);
+            }
+
+            // EOL marker box
+            if (opt.show_eol && last_row_of_line && has_newline && eol_font.get() != nullptr) {
+                HGDIOBJ of = ::SelectObject(mem_dc, eol_font.get());
+                SIZE ts{};
+                const int len = static_cast<int>(std::wcslen(eol_label));
+                ::GetTextExtentPoint32W(mem_dc, eol_label, len, &ts);
+                const int bx = cell_x(end_col) + dpi_scale(2);
+                const int pad = dpi_scale(2);
+                RECT br{bx, mid_y - ts.cy / 2 - 1, bx + ts.cx + 2 * pad, mid_y + ts.cy / 2 + 1};
+                ::FillRect(mem_dc, &br, static_cast<HBRUSH>(eol_brush.get()));
+                ::SetTextColor(mem_dc, th.eol_box_fg);
+                ::TextOutW(mem_dc, bx + pad, mid_y - ts.cy / 2, eol_label, len);
+                ::SelectObject(mem_dc, of);
+            }
+
+            // wrap symbol
+            if (opt.show_wrap_symbol && !last_row_of_line) {
+                HGDIOBJ op = ::SelectObject(mem_dc, ws_pen.get());
+                const int x0 = cell_x(end_col) + dpi_scale(3);
+                const int x1 = x0 + char_w_;
+                const int yt = y + dpi_scale(4);
+                const int yb = y + line_h_ - dpi_scale(5);
+                const int ah = std::max(2, dpi_scale(3));
+                solid_line(mem_dc, x1, yt, x1, yb);
+                solid_line(mem_dc, x1, yb, x0, yb);
+                solid_line(mem_dc, x0, yb, x0 + ah, yb - ah);
+                solid_line(mem_dc, x0, yb, x0 + ah, yb + ah);
+                ::SelectObject(mem_dc, op);
+            }
+
+            // spell-check squiggles
+            if (spell_check_enabled_ && (tab.language == "plain" || tab.language == "markdown")) {
+                const auto errs = spell_.check_line(seg_line);
+                if (!errs.empty()) {
+                    GdiObjectGuard sp_pen(::CreatePen(PS_DOT, 1, th.spell));
+                    HGDIOBJ op = ::SelectObject(mem_dc, sp_pen.get());
+                    const int uy = y + line_h_ - dpi_scale(2);
+                    for (const auto& ms : errs) {
+                        const std::size_t mc0 = utf8::byte_to_char(seg_line, ms.byte_start);
+                        const std::size_t mc1 = utf8::byte_to_char(seg_line, ms.byte_end);
+                        solid_line(mem_dc, cell_x(char_index_to_cell_col(seg_line, mc0)), uy,
+                                   cell_x(char_index_to_cell_col(seg_line, mc1)), uy);
+                    }
+                    ::SelectObject(mem_dc, op);
+                }
+            }
+
+            // collapsed fold: horizontal rule under the header line
+            if (is_collapsed && last_row_of_line) {
+                HGDIOBJ op = ::SelectObject(mem_dc, rule_pen.get());
+                solid_line(mem_dc, gutter_w, y + line_h_ - 1, w, y + line_h_ - 1);
+                ::SelectObject(mem_dc, op);
+            }
+
+            // carets
+            if (caret_visible_ && is_focused_pane) {
+                for (const Sel& sel : sels) {
+                    if (sel.head >= vr.char_start && sel.head <= vr.char_end &&
+                        !(vr.is_continuation && sel.head == vr.char_start && r > 0)) {
+                        const std::size_t caret_col =
+                            char_index_to_cell_col(seg_line, sel.head - vr.char_start);
+                        const int cx = cell_x(caret_col);
+                        if (cx >= gutter_w && cx < w) {
+                            if (overwrite_mode_) {
+                                if (opt.overwrite_caret_underline) {
+                                    RECT cr{cx, y + line_h_ - std::max(2, dpi_scale(2)),
+                                            cx + char_w_, y + line_h_};
+                                    ::FillRect(mem_dc, &cr,
+                                               static_cast<HBRUSH>(caret_brush.get()));
+                                } else {
+                                    RECT cr{cx, y, cx + char_w_, y + line_h_};
+                                    ::InvertRect(mem_dc, &cr);
+                                }
+                            } else {
+                                const int cw = std::max(1, dpi_scale(opt.caret_width));
+                                RECT cr{cx, y, cx + cw, y + line_h_};
                                 ::FillRect(mem_dc, &cr, static_cast<HBRUSH>(caret_brush.get()));
                             }
                         }
                     }
                 }
-                ::RestoreDC(mem_dc, saved_dc);
             }
+            ::RestoreDC(mem_dc, saved_dc);
         }
-
-        ::BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
-        ::SelectObject(mem_dc, old_font);
-        ::SelectObject(mem_dc, old_bmp);
-        ::DeleteDC(mem_dc);
     }
 
     void handle_hex_char(wchar_t wch) {
@@ -3661,22 +5178,38 @@ class MainWindow {
             handle_hex_char(wch);
             return;
         }
-        if (wch == L'\r') {
-            const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
-            const std::size_t line = tab.buffer.char_to_line(sel.head);
-            std::string insert_str = "\n";
-            if (tab.language == "markdown") {
-                if (const auto cont = markdown_list_next(tab.buffer.line_text(line));
-                    cont.has_value() && !cont->item_is_empty) {
-                    insert_str += cont->prefix;
-                }
+        auto& st = *tab.ed;
+        if (wch == 0x7F) {
+            return;  // Ctrl+Backspace: handled in handle_keydown
+        }
+        if (wch >= 0xD800 && wch <= 0xDBFF) {
+            pending_high_surrogate_ = wch;
+            return;
+        }
+        std::wstring ws(1, wch);
+        if (wch >= 0xDC00 && wch <= 0xDFFF) {
+            if (pending_high_surrogate_ == 0) {
+                return;
             }
-            tab.buffer.insert_at_selections(insert_str);
+            ws.insert(ws.begin(), pending_high_surrogate_);
+        }
+        pending_high_surrogate_ = 0;
+        st.rect_active = false;
+
+        auto finish = [&]() {
             ensure_caret_visible();
+            caret_visible_ = true;
             sync_tabs_ui();
+        };
+        if (wch == L'\r') {
+            insert_newline_with_indent(tab);
+            finish();
             return;
         }
         if (wch == L'\b') {
+            if ((::GetKeyState(VK_CONTROL) & 0x8000) != 0) {
+                return;
+            }
             auto sels = tab.buffer.selections();
             for (Sel& s : sels) {
                 if (s.is_empty() && s.head > 0) {
@@ -3685,20 +5218,81 @@ class MainWindow {
             }
             tab.buffer.set_selections(std::move(sels), tab.buffer.primary_selection());
             tab.buffer.insert_at_selections("");
-            ensure_caret_visible();
-            sync_tabs_ui();
+            finish();
             return;
         }
         if (wch == L'\t') {
-            tab.buffer.insert_at_selections(
-                tab.language == "json" ? std::string(settings_.tab_width, ' ') : "\t");
-            ensure_caret_visible();
-            sync_tabs_ui();
+            const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+            bool multi_line = false;
+            for (const Sel& s : tab.buffer.selections()) {
+                const auto [a, b] = sel_line_span(tab, s);
+                multi_line = multi_line || (b > a);
+            }
+            if (shift || multi_line) {
+                indent_selected_lines(tab, !shift);
+            } else if (indent_unit(tab) == "\t") {
+                tab.buffer.insert_at_selections("\t");
+            } else {
+                std::vector<SelEdit> edits;
+                for (const Sel& s : tab.buffer.selections()) {
+                    const std::size_t ln = tab.buffer.char_to_line(s.start());
+                    const std::size_t col = char_index_to_cell_col(
+                        tab.buffer.line_text(ln), s.start() - tab.buffer.line_to_char(ln));
+                    const std::size_t tw = std::max<std::size_t>(1, settings_.tab_width);
+                    const std::size_t n = tw - (col % tw);
+                    edits.push_back(SelEdit{s.start(), s.end(), std::string(n, ' '), n, std::nullopt});
+                }
+                apply_selection_edits(tab, std::move(edits), EditKind::Insert);
+            }
+            finish();
             return;
         }
         if (wch < 0x20) {
             return;
         }
+
+        // auto-close pairs and type-over of the closing character
+        const auto& sels0 = tab.buffer.selections();
+        if (sels0.size() == 1 && sels0[0].is_empty() &&
+            (view_opts_.auto_close_brackets || view_opts_.auto_close_quotes)) {
+            const std::size_t head = sels0[0].head;
+            const char32_t next = char_at(tab, head);
+            const char32_t prev = head > 0 ? char_at(tab, head - 1) : 0;
+            const bool is_quote = (wch == L'"' || wch == L'\'');
+            const bool is_closer = (wch == L')' || wch == L']' || wch == L'}');
+            const bool enabled =
+                is_quote ? view_opts_.auto_close_quotes : view_opts_.auto_close_brackets;
+            if (enabled && (is_quote || is_closer) && st.typeover_pos == head &&
+                next == static_cast<char32_t>(wch)) {
+                tab.buffer.set_selections({Sel::caret(head + 1)});
+                st.typeover_pos = static_cast<std::size_t>(-1);
+                finish();
+                return;
+            }
+            wchar_t closer = 0;
+            if (wch == L'(') {
+                closer = L')';
+            } else if (wch == L'[') {
+                closer = L']';
+            } else if (wch == L'{') {
+                closer = L'}';
+            } else if (is_quote && !is_word_codepoint(prev)) {
+                closer = wch;
+            }
+            const bool next_ok = next == 0 || next == U'\n' || next == U' ' || next == U'\t' ||
+                                 next == U')' || next == U']' || next == U'}' || next == U';' ||
+                                 next == U',';
+            if (enabled && closer != 0 && next_ok && !overwrite_mode_) {
+                std::string pair = to_utf8(std::wstring{wch, closer});
+                apply_selection_edits(tab, {SelEdit{head, head, std::move(pair), 1, std::nullopt}},
+                                      EditKind::Insert);
+                st.typeover_pos = head + 1;
+                finish();
+                return;
+            }
+        }
+        st.typeover_pos = static_cast<std::size_t>(-1);
+
         if (overwrite_mode_) {
             auto sels = tab.buffer.selections();
             const std::size_t max_chars = tab.buffer.char_length();
@@ -3712,10 +5306,8 @@ class MainWindow {
             }
             tab.buffer.set_selections(std::move(sels), tab.buffer.primary_selection());
         }
-        const std::wstring ws(1, wch);
         tab.buffer.insert_at_selections(to_utf8(ws));
-        ensure_caret_visible();
-        sync_tabs_ui();
+        finish();
     }
 
     void handle_keydown(WPARAM vk) {
@@ -3762,62 +5354,55 @@ class MainWindow {
         }
 
         const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
+        const bool ctrl = (::GetKeyState(VK_CONTROL) & 0x8000) != 0;
+        const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
+        const HWND canvas = active_canvas();
+        auto& st = refresh_fold_cache(tab);
         const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
-        std::size_t new_head = sel.head;
-        const std::size_t max_pos = tab.buffer.char_length();
-        const std::size_t line = tab.buffer.char_to_line(sel.head);
-        const std::size_t line_start = tab.buffer.line_to_char(line);
-        const std::size_t col = sel.head - line_start;
-        const std::size_t page = static_cast<std::size_t>(visible_line_count(active_canvas()));
+        const std::size_t page =
+            static_cast<std::size_t>(std::max(1, visible_line_count(canvas) - 1));
+        auto finish_edit = [&]() {
+            st.rect_active = false;
+            ensure_caret_visible();
+            caret_visible_ = true;
+            sync_tabs_ui();
+        };
 
         switch (vk) {
         case VK_ESCAPE:
+            st.rect_active = false;
             if (tab.buffer.selections().size() > 1) {
                 tab.buffer.set_selections({sel});
                 sync_tabs_ui();
             }
             return;
-        case VK_LEFT:
-            if (new_head > 0) {
-                --new_head;
+        case VK_BACK:
+            if (ctrl) {
+                std::vector<SelEdit> edits;
+                for (const Sel& s : tab.buffer.selections()) {
+                    edits.push_back(s.is_empty()
+                                        ? SelEdit{word_boundary(tab, s.head, false), s.head, "", 0,
+                                                  std::nullopt}
+                                        : SelEdit{s.start(), s.end(), "", 0, std::nullopt});
+                }
+                apply_selection_edits(tab, std::move(edits), EditKind::Delete);
+                finish_edit();
             }
-            break;
-        case VK_RIGHT:
-            if (new_head < max_pos) {
-                ++new_head;
-            }
-            break;
-        case VK_UP:
-            if (line > 0) {
-                const std::size_t prev_len = utf8::char_count(tab.buffer.line_text(line - 1));
-                new_head = tab.buffer.line_to_char(line - 1) + std::min(col, prev_len);
-            }
-            break;
-        case VK_DOWN:
-            if (line + 1 < tab.buffer.line_count()) {
-                const std::size_t next_len = utf8::char_count(tab.buffer.line_text(line + 1));
-                new_head = tab.buffer.line_to_char(line + 1) + std::min(col, next_len);
-            }
-            break;
-        case VK_PRIOR: {
-            const std::size_t target_line = line > page ? (line - page) : 0;
-            const std::size_t len = utf8::char_count(tab.buffer.line_text(target_line));
-            new_head = tab.buffer.line_to_char(target_line) + std::min(col, len);
-            break;
-        }
-        case VK_NEXT: {
-            const std::size_t target_line = std::min(tab.buffer.line_count() - 1, line + page);
-            const std::size_t len = utf8::char_count(tab.buffer.line_text(target_line));
-            new_head = tab.buffer.line_to_char(target_line) + std::min(col, len);
-            break;
-        }
-        case VK_HOME:
-            new_head = line_start;
-            break;
-        case VK_END:
-            new_head = line_start + utf8::char_count(tab.buffer.line_text(line));
-            break;
+            return;
         case VK_DELETE: {
+            if (ctrl) {
+                std::vector<SelEdit> edits;
+                for (const Sel& s : tab.buffer.selections()) {
+                    edits.push_back(s.is_empty()
+                                        ? SelEdit{s.head, word_boundary(tab, s.head, true), "", 0,
+                                                  std::nullopt}
+                                        : SelEdit{s.start(), s.end(), "", 0, std::nullopt});
+                }
+                apply_selection_edits(tab, std::move(edits), EditKind::Delete);
+                finish_edit();
+                return;
+            }
+            const std::size_t max_pos = tab.buffer.char_length();
             auto sels = tab.buffer.selections();
             for (Sel& s : sels) {
                 if (s.is_empty() && s.head < max_pos) {
@@ -3826,16 +5411,108 @@ class MainWindow {
             }
             tab.buffer.set_selections(std::move(sels), tab.buffer.primary_selection());
             tab.buffer.insert_at_selections("");
-            ensure_caret_visible();
-            sync_tabs_ui();
+            finish_edit();
             return;
         }
+        case VK_UP:
+        case VK_DOWN:
+            if (ctrl && shift) {
+                move_lines(vk == VK_UP);
+                return;
+            }
+            if (ctrl && !alt) {
+                if (vk == VK_UP && tab.top_line > 0) {
+                    --tab.top_line;
+                } else if (vk == VK_DOWN) {
+                    ++tab.top_line;
+                }
+                update_scrollbars();
+                invalidate_canvases();
+                return;
+            }
+            break;
+        default:
+            break;
+        }
+
+        if (alt && shift &&
+            (vk == VK_LEFT || vk == VK_RIGHT || vk == VK_UP || vk == VK_DOWN)) {
+            if (!st.rect_active) {
+                const std::size_t ln = tab.buffer.char_to_line(sel.anchor);
+                st.rect_anchor_line = ln;
+                st.rect_anchor_col = char_index_to_cell_col(tab.buffer.line_text(ln),
+                                                            sel.anchor - tab.buffer.line_to_char(ln));
+                const std::size_t hl = tab.buffer.char_to_line(sel.head);
+                st.rect_head_line = hl;
+                st.rect_head_col = char_index_to_cell_col(tab.buffer.line_text(hl),
+                                                          sel.head - tab.buffer.line_to_char(hl));
+            }
+            switch (vk) {
+            case VK_LEFT:
+                st.rect_head_col = st.rect_head_col > 0 ? st.rect_head_col - 1 : 0;
+                break;
+            case VK_RIGHT:
+                ++st.rect_head_col;
+                break;
+            case VK_UP:
+                while (st.rect_head_line > 0) {
+                    --st.rect_head_line;
+                    if (!is_line_hidden(st, st.rect_head_line)) {
+                        break;
+                    }
+                }
+                break;
+            default:
+                while (st.rect_head_line + 1 < tab.buffer.line_count()) {
+                    ++st.rect_head_line;
+                    if (!is_line_hidden(st, st.rect_head_line)) {
+                        break;
+                    }
+                }
+                break;
+            }
+            apply_rect_selection(tab);
+            ensure_caret_visible();
+            caret_visible_ = true;
+            update_status_bar();
+            update_scrollbars();
+            invalidate_canvases();
+            return;
+        }
+
+        switch (vk) {
+        case VK_LEFT:
+        case VK_RIGHT:
+        case VK_UP:
+        case VK_DOWN:
+        case VK_PRIOR:
+        case VK_NEXT:
+        case VK_HOME:
+        case VK_END:
+            break;
         default:
             return;
         }
 
-        tab.buffer.set_selections(
-            {shift ? Sel::range(sel.anchor, new_head) : Sel::caret(new_head)});
+        const auto* rows = view_rows(canvas, tab);
+        std::vector<Sel> nsels;
+        const bool single = !(view_opts_.multi_edit || st.rect_active) ||
+                            tab.buffer.selections().size() == 1 || (ctrl && (vk == VK_HOME || vk == VK_END));
+        if (single) {
+            nsels.push_back(move_sel(tab, rows, sel, vk, shift, ctrl, page));
+        } else {
+            for (const Sel& s : tab.buffer.selections()) {
+                nsels.push_back(move_sel(tab, rows, s, vk, shift, ctrl, page));
+            }
+        }
+        if (vk == VK_PRIOR) {
+            tab.top_line = tab.top_line > page ? tab.top_line - page : 0;
+        } else if (vk == VK_NEXT) {
+            tab.top_line += page;
+        }
+        const std::size_t primary = single ? 0 : tab.buffer.primary_selection();
+        tab.buffer.set_selections(std::move(nsels), primary);
+        st.rect_active = false;
         ensure_caret_visible();
         caret_visible_ = true;
         update_status_bar();
@@ -4180,7 +5857,7 @@ class MainWindow {
                 const int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
                 const int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
                 if (tab.hex_mode && tab.hex_buf.has_value()) {
-                    const int top_pad = self->dpi_scale(4);
+                    const int top_pad = canvas_top_pad();
                     const std::uint64_t row =
                         tab.top_line +
                         static_cast<std::size_t>(std::max(0, y - top_pad) / self->line_h_);
@@ -4207,47 +5884,22 @@ class MainWindow {
                     return 0;
                 }
 
-                const int gutter_w = self->compute_gutter_width(tab);
-                if (gutter_w > 0 && x < gutter_w) {
-                    const int top_pad = self->dpi_scale(4);
-                    const std::size_t line =
-                        std::min(tab.buffer.line_count() - 1,
-                                 tab.top_line + static_cast<std::size_t>(std::max(0, y - top_pad) /
-                                                                         self->line_h_));
-                    if (!tab.bookmarks.erase(line)) {
-                        tab.bookmarks.insert(line);
-                    }
-                    self->invalidate_canvases();
-                    return 0;
-                }
-
-                const std::size_t pos = self->hit_test_char_pos(hwnd, tab, x, y);
-                const bool ctrl = (wp & MK_CONTROL) != 0;
-                const bool shift = (wp & MK_SHIFT) != 0;
-                if (ctrl) {
-                    auto sels = tab.buffer.selections();
-                    sels.push_back(Sel::caret(pos));
-                    tab.buffer.set_selections(std::move(sels), sels.size() - 1);
-                } else if (shift) {
-                    const Sel cur = tab.buffer.selections()[tab.buffer.primary_selection()];
-                    tab.buffer.set_selections({Sel::range(cur.anchor, pos)});
-                } else {
-                    tab.buffer.set_selections({Sel::caret(pos)});
-                    self->dragging_ = true;
-                    self->drag_anchor_ = pos;
-                    ::SetCapture(hwnd);
-                }
-                self->caret_visible_ = true;
-                self->sync_tabs_ui();
+                self->canvas_mouse_down(hwnd, x, y, wp, false);
                 return 0;
             }
             case WM_MOUSEMOVE: {
                 if (self->dragging_ && !self->active_tab().hex_mode) {
                     const int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
                     const int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
-                    auto& tab = self->active_tab();
-                    const std::size_t pos = self->hit_test_char_pos(hwnd, tab, x, y);
-                    tab.buffer.set_selections({Sel::range(self->drag_anchor_, pos)});
+                    self->drag_pt_ = POINT{x, y};
+                    RECT crc{};
+                    ::GetClientRect(hwnd, &crc);
+                    if (y < 0 || y >= crc.bottom || x >= crc.right ||
+                        (x < self->text_origin_x(self->active_tab()) &&
+                         self->active_tab().left_col > 0 && !self->drag_lines_)) {
+                        ::SetTimer(hwnd, kTimerAutoScroll, 40, nullptr);
+                    }
+                    self->update_drag_selection(hwnd, x, y);
                     self->update_status_bar();
                     self->invalidate_canvases();
                 }
@@ -4256,45 +5908,58 @@ class MainWindow {
             case WM_LBUTTONUP: {
                 if (self->dragging_) {
                     self->dragging_ = false;
+                    self->drag_lines_ = false;
+                    self->drag_rect_ = false;
+                    ::KillTimer(hwnd, kTimerAutoScroll);
                     ::ReleaseCapture();
                 }
                 return 0;
             }
+            case WM_TIMER:
+                if (wp == kTimerAutoScroll) {
+                    self->auto_scroll_tick(hwnd);
+                    return 0;
+                }
+                break;
             case WM_LBUTTONDBLCLK: {
                 self->active_pane_ = pane;
                 auto& tab = self->active_tab();
                 if (!tab.hex_mode) {
                     const int x = static_cast<int>(static_cast<short>(LOWORD(lp)));
                     const int y = static_cast<int>(static_cast<short>(HIWORD(lp)));
-                    const std::size_t pos = self->hit_test_char_pos(hwnd, tab, x, y);
-                    const auto cps = utf8::decode(tab.buffer.text());
-                    if (pos < cps.size()) {
-                        std::size_t a = pos;
-                        std::size_t b = pos;
-                        const bool is_word = is_word_codepoint(cps[pos]);
-                        while (a > 0 && is_word_codepoint(cps[a - 1]) == is_word) {
-                            --a;
-                        }
-                        while (b < cps.size() && is_word_codepoint(cps[b]) == is_word) {
-                            ++b;
-                        }
-                        tab.buffer.set_selections({Sel::range(a, b)});
-                        self->update_status_bar();
-                        self->invalidate_canvases();
-                    }
+                    self->canvas_mouse_down(hwnd, x, y, wp,
+                                            x >= self->compute_gutter_width(tab));
                 }
                 return 0;
             }
+            case WM_SYSKEYDOWN:
+                if ((wp == VK_LEFT || wp == VK_RIGHT || wp == VK_UP || wp == VK_DOWN) &&
+                    (::GetKeyState(VK_SHIFT) & 0x8000) != 0) {
+                    self->active_pane_ = pane;
+                    self->handle_keydown(wp);
+                    return 0;
+                }
+                break;
+            case WM_SYSKEYUP:
+                if (wp == VK_MENU && self->alt_drag_used_) {
+                    self->alt_drag_used_ = false;
+                    return 0;  // do not activate the menu bar after an Alt+drag
+                }
+                break;
             case WM_MOUSEWHEEL: {
                 const int delta = GET_WHEEL_DELTA_WPARAM(wp);
-                auto& tab = self->tabs_[self->tab_index_for_pane(pane)];
-                const int step = (delta > 0) ? -3 : 3;
-                const std::ptrdiff_t next = static_cast<std::ptrdiff_t>(tab.top_line) + step;
-                tab.top_line = static_cast<std::size_t>(std::max<std::ptrdiff_t>(0, next));
-                self->update_scrollbars_for(hwnd, tab);
-                ::InvalidateRect(hwnd, nullptr, FALSE);
+                const auto keys = GET_KEYSTATE_WPARAM(wp);
+                if ((keys & MK_CONTROL) != 0) {
+                    self->zoom_by(delta > 0 ? 1 : -1);
+                    return 0;
+                }
+                const bool horiz = (keys & MK_SHIFT) != 0;
+                self->scroll_wheel(hwnd, pane, horiz ? -delta : delta, horiz);
                 return 0;
             }
+            case WM_MOUSEHWHEEL:
+                self->scroll_wheel(hwnd, pane, GET_WHEEL_DELTA_WPARAM(wp), true);
+                return 0;
             case WM_VSCROLL: {
                 auto& tab = self->tabs_[self->tab_index_for_pane(pane)];
                 SCROLLINFO si{};
@@ -4372,6 +6037,21 @@ class MainWindow {
         search::ReplaceInFilesReport report{};
         std::string error{};
     };
+
+    // --- editor agent members ---
+    int editor_theme_{0};
+    editor::EditorViewOptions view_opts_{};
+    FoldRangeProvider fold_provider_{};
+    bool drag_lines_{false};
+    bool drag_rect_{false};
+    std::size_t drag_line_anchor_{0};
+    POINT drag_pt_{};
+    bool alt_drag_used_{false};
+    DWORD last_dblclk_time_{0};
+    POINT last_dblclk_pt_{};
+    int wheel_accum_{0};
+    int hwheel_accum_{0};
+    wchar_t pending_high_surrogate_{0};
 
     HINSTANCE hinst_{nullptr};
     HWND hwnd_{nullptr};
