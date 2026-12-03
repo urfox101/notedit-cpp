@@ -1292,6 +1292,16 @@ class MainWindow {
                     continue;
                 }
             }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_F6 &&
+                (::GetKeyState(VK_CONTROL) & 0x8000) == 0 && (::GetKeyState(VK_MENU) & 0x8000) == 0) {
+                cycle_panel_focus((::GetKeyState(VK_SHIFT) & 0x8000) != 0);
+                continue;
+            }
+            if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE &&
+                (in_panel(side_hwnd_, msg.hwnd) || in_panel(bottom_hwnd_, msg.hwnd))) {
+                ::SetFocus(active_canvas());  // Esc in a side or bottom panel: back to the editor
+                continue;
+            }
             if (msg.message == WM_KEYDOWN || msg.message == WM_SYSKEYDOWN) {
                 // Accelerators honour the grey state of menu items, so refresh it first.
                 refresh_menu_states(menu_bar_);
@@ -1317,6 +1327,51 @@ class MainWindow {
     }
 
     /// Cheap refresh after editor input: toolbar enable state, tab save-state marks, title.
+    static bool in_panel(HWND panel, HWND h) noexcept {
+        return panel != nullptr && h != nullptr && ::IsWindowVisible(panel) != FALSE &&
+               (h == panel || ::IsChild(panel, h) != FALSE);
+    }
+
+    /// F6 / Shift+F6: editor -> side panel -> bottom panel (visible ones only).
+    void cycle_panel_focus(bool backwards) {
+        std::vector<HWND> stops{active_canvas()};
+        for (HWND p : {side_hwnd_, bottom_hwnd_}) {
+            if (p != nullptr && ::IsWindowVisible(p) != FALSE) {
+                stops.push_back(p);
+            }
+        }
+        const HWND focus = ::GetFocus();
+        std::size_t cur = 0;
+        for (std::size_t i = 1; i < stops.size(); ++i) {
+            if (in_panel(stops[i], focus)) {
+                cur = i;
+            }
+        }
+        const std::size_t n = stops.size();
+        const HWND target = stops[backwards ? (cur + n - 1) % n : (cur + 1) % n];
+        HWND pick = target;
+        if (target != active_canvas()) {
+            HWND fallback = nullptr;
+            for (HWND c = ::GetWindow(target, GW_CHILD); c != nullptr; c = ::GetWindow(c, GW_HWNDNEXT)) {
+                if (::IsWindowVisible(c) == FALSE || ::IsWindowEnabled(c) == FALSE) {
+                    continue;
+                }
+                if ((::GetWindowLongPtrW(c, GWL_STYLE) & WS_TABSTOP) != 0) {
+                    pick = c;
+                    fallback = nullptr;
+                    break;
+                }
+                if (fallback == nullptr) {
+                    fallback = c;
+                }
+            }
+            if (fallback != nullptr && pick == target) {
+                pick = fallback;
+            }
+        }
+        ::SetFocus(pick);
+    }
+
     void refresh_frame_light() {
         invalidate_toolbar();
         refresh_doc_map();
