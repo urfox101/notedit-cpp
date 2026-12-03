@@ -4,6 +4,8 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <string>
 
 using namespace notedit::search;
@@ -240,4 +242,37 @@ TEST(SearchExt, LargeTextIsFast) {
                         std::chrono::steady_clock::now() - t0)
                         .count();
     EXPECT_LT(ms, 10000);
+}
+
+TEST(SearchExt, FindInFilesHiddenFolders) {
+    namespace fs = std::filesystem;
+    const fs::path root = fs::temp_directory_path() / "notedit_hidden_fif_test";
+    fs::remove_all(root);
+    fs::create_directories(root / ".hidden");
+    fs::create_directories(root / "visible");
+    const auto write = [](const fs::path& p) {
+        std::ofstream(p, std::ios::binary) << "needle here\n";
+    };
+    write(root / "top.txt");
+    write(root / ".hidden" / "a.txt");
+    write(root / "visible" / "b.txt");
+    const auto q = lit("needle");
+
+    const auto skipped = find_in_files(root, q);
+    EXPECT_EQ(skipped.size(), 2U);
+    for (const auto& h : skipped) {
+        EXPECT_EQ(h.path.string().find(".hidden"), std::string::npos);
+    }
+    const auto all = find_in_files(root, q, "", true, 64ULL * 1024ULL * 1024ULL, true);
+    EXPECT_EQ(all.size(), 3U);
+
+    const auto rep = replace_in_files(root, q, "pin", false, "", true, 64ULL * 1024ULL * 1024ULL,
+                                      false);
+    EXPECT_EQ(rep.files_modified, 2U);
+    std::ifstream hidden(root / ".hidden" / "a.txt");
+    std::string line;
+    std::getline(hidden, line);
+    EXPECT_EQ(line, "needle here");
+    hidden.close();
+    fs::remove_all(root);
 }

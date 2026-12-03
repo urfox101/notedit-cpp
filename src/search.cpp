@@ -7,6 +7,9 @@
 #include <fstream>
 #include <set>
 #include <stdexcept>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 namespace notedit::search {
 
@@ -90,6 +93,21 @@ bool wildcard_match(std::string_view text, std::string_view pattern) {
         ++pi;
     }
     return pi == pattern.size();
+}
+
+/// Hidden folder: dot-prefixed name or (Windows) the hidden attribute.
+bool is_hidden_dir(const std::filesystem::path& p) {
+    const std::string name = p.filename().string();
+    if (name.size() > 1 && name[0] == '.' && name != "..") {
+        return true;
+    }
+#ifdef _WIN32
+    const DWORD attrs = ::GetFileAttributesW(p.c_str());
+    if (attrs != INVALID_FILE_ATTRIBUTES && (attrs & FILE_ATTRIBUTE_HIDDEN) != 0) {
+        return true;
+    }
+#endif
+    return false;
 }
 
 const std::set<std::string_view>& skipped_dirs() {
@@ -479,7 +497,7 @@ bool matches_glob_filter(std::string_view filename, std::string_view filter) {
 
 std::vector<FileHit> find_in_files(const std::filesystem::path& root, const CompiledQuery& query,
                                    std::string_view glob_filter, bool recursive,
-                                   std::size_t max_file_bytes) {
+                                   std::size_t max_file_bytes, bool include_hidden) {
     std::vector<FileHit> hits;
     if (!std::filesystem::exists(root)) {
         return hits;
@@ -522,7 +540,8 @@ std::vector<FileHit> find_in_files(const std::filesystem::path& root, const Comp
         for (auto it = std::filesystem::recursive_directory_iterator(root, ec);
              !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
             if (it->is_directory(ec)) {
-                if (skipped_dirs().contains(it->path().filename().string())) {
+                if (skipped_dirs().contains(it->path().filename().string()) ||
+                    (!include_hidden && is_hidden_dir(it->path()))) {
                     it.disable_recursion_pending();
                 }
                 continue;
@@ -545,7 +564,7 @@ std::vector<FileHit> find_in_files(const std::filesystem::path& root, const Comp
 ReplaceInFilesReport replace_in_files(const std::filesystem::path& root, const CompiledQuery& query,
                                       std::string_view replacement, bool expand_groups,
                                       std::string_view glob_filter, bool recursive,
-                                      std::size_t max_file_bytes) {
+                                      std::size_t max_file_bytes, bool include_hidden) {
     ReplaceInFilesReport report;
     if (!std::filesystem::exists(root)) {
         return report;
@@ -593,7 +612,8 @@ ReplaceInFilesReport replace_in_files(const std::filesystem::path& root, const C
         for (auto it = std::filesystem::recursive_directory_iterator(root, ec);
              !ec && it != std::filesystem::recursive_directory_iterator(); it.increment(ec)) {
             if (it->is_directory(ec)) {
-                if (skipped_dirs().contains(it->path().filename().string())) {
+                if (skipped_dirs().contains(it->path().filename().string()) ||
+                    (!include_hidden && is_hidden_dir(it->path()))) {
                     it.disable_recursion_pending();
                 }
                 continue;

@@ -394,7 +394,7 @@ enum Cmd : UINT {
     kCmdFuncSort,  // function list: 排序 toggle
 };
 
-constexpr std::size_t kMaxRecentFiles = 20;
+constexpr std::size_t kMaxRecentFiles = 30;  // menu id range; the user limit is Settings::recent_files_max
 constexpr std::size_t kMaxWindowMenuDocs = 300;
 constexpr std::size_t kMaxMacros = 50;
 
@@ -1140,6 +1140,8 @@ std::optional<std::filesystem::path> browse_folder_dialog(HWND owner) {
     return state.result;
 }
 
+constexpr std::size_t kFifMaxFileBytes = 64ULL * 1024ULL * 1024ULL;
+
 struct FifParams {
     std::string needle{};
     std::string replacement{};
@@ -1148,6 +1150,7 @@ struct FifParams {
     bool use_regex{false};
     bool do_replace{false};
     bool recursive{true};
+    bool include_hidden{false};
     search::SearchOptions options{};  // match case / whole word / mode from the Find dialog
 };
 
@@ -1483,8 +1486,7 @@ class MainWindow {
         ::ShowWindow(hwnd_, SW_SHOW);
         ::UpdateWindow(hwnd_);
         ::SetFocus(canvas_left_);
-        ::SetTimer(hwnd_, kTimerCaret, 530, nullptr);
-        ::SetTimer(hwnd_, kTimerRecovery, 30000, nullptr);
+        apply_timers();
         return true;
     }
 
@@ -1639,7 +1641,7 @@ class MainWindow {
                     open_file_path(p);
                 }
             }
-        } else if (tabs_.empty()) {
+        } else if (tabs_.empty() && settings_.remember_session) {
             for (const auto& t : sess.tabs) {
                 const std::filesystem::path p(t.path);
                 if (!t.path.empty() && std::filesystem::is_regular_file(p)) {
@@ -1665,7 +1667,7 @@ class MainWindow {
         st.font_size = settings_.font_size;
         st.workspace_root = workspace_root_.string();
         for (const auto& tab : tabs_) {
-            if (!tab.path.empty()) {
+            if (!tab.path.empty() && settings_.remember_session) {
                 const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
                 st.tabs.push_back(
                     recovery::SessionTabEntry{tab.path.string(), sel.head, tab.top_line});
@@ -1706,10 +1708,10 @@ class MainWindow {
         const int scaled_px = ::MulDiv(settings_.font_size, dpi_, 96);
         editor_font_ = ::CreateFontW(-scaled_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
                                      DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                     CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+                                     CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, editor_face().c_str());
         editor_font_bold_ = ::CreateFontW(-scaled_px, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE,
                                           DEFAULT_CHARSET, OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS,
-                                          CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, L"Consolas");
+                                          CLEARTYPE_QUALITY, FIXED_PITCH | FF_MODERN, editor_face().c_str());
         cjk_font_ =
             ::CreateFontW(-scaled_px, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
                           OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
@@ -2195,7 +2197,7 @@ class MainWindow {
         if (!settings_.recent_files.empty()) {
             menu_sep(recent_menu_);
         }
-        for (std::size_t i = 0; i < settings_.recent_files.size() && i < kMaxRecentFiles; ++i) {
+        for (std::size_t i = 0; i < settings_.recent_files.size() && i < recent_limit(); ++i) {
             std::wstring label = L"&" + std::to_wstring((i + 1) % 10) + L": " +
                                  to_wide(settings_.recent_files[i]);
             menu_add(recent_menu_, kCmdRecentBase + static_cast<UINT>(i), label.c_str());
@@ -3504,8 +3506,9 @@ class MainWindow {
 
         RECT sb_rc{};
         ::GetWindowRect(status_hwnd_, &sb_rc);
-        ::ShowWindow(status_hwnd_, post_it_ ? SW_HIDE : SW_SHOW);
-        const int sb_h = post_it_ ? 0 : (sb_rc.bottom - sb_rc.top);
+        const bool sb_on = !post_it_ && settings_.show_statusbar;
+        ::ShowWindow(status_hwnd_, sb_on ? SW_SHOW : SW_HIDE);
+        const int sb_h = sb_on ? (sb_rc.bottom - sb_rc.top) : 0;
         const int toolbar_h = toolbar_height();
         const int tab_h = post_it_ ? 0 : dpi_scale(30);
         const int inc_h = inc_bar_height();
@@ -3574,9 +3577,72 @@ class MainWindow {
         update_scrollbars();
     }
 
+    /// 新文件預設 (Preferences): EOL, encoding and language of every new untitled document.
+    void apply_new_document_defaults(DocumentTab& t) const {
+        t.eol = settings_.new_doc_eol == 1   ? file_io::Eol::Lf
+                : settings_.new_doc_eol == 2 ? file_io::Eol::Cr
+                                             : file_io::Eol::Crlf;
+        switch (settings_.new_doc_encoding) {
+        case 1: t.encoding = file_io::Encoding::Utf8Bom; break;
+        case 2: t.encoding = file_io::Encoding::Utf16Le; break;
+        case 3: t.encoding = file_io::Encoding::Utf16Be; break;
+        case 4: t.encoding = ansi_encoding().value_or(file_io::Encoding::Utf8); break;
+        default: t.encoding = file_io::Encoding::Utf8; break;
+        }
+        if (!settings_.new_doc_language.empty() &&
+            highlight::find_language(settings_.new_doc_language) != nullptr) {
+            t.language = settings_.new_doc_language;
+        }
+    }
+
+    /// Editor font face from Preferences; Consolas when the face is not installed.
+    std::wstring editor_face() const {
+        const std::wstring want = to_wide(settings_.font_name);
+        if (want.empty()) {
+            return L"Consolas";
+        }
+        LOGFONTW lf{};
+        lf.lfCharSet = DEFAULT_CHARSET;
+        std::wcsncpy(lf.lfFaceName, want.c_str(), LF_FACESIZE - 1);
+        bool found = false;
+        HDC dc = ::GetDC(nullptr);
+        ::EnumFontFamiliesExW(
+            dc, &lf,
+            [](const LOGFONTW*, const TEXTMETRICW*, DWORD, LPARAM p) -> int {
+                *reinterpret_cast<bool*>(p) = true;
+                return 0;
+            },
+            reinterpret_cast<LPARAM>(&found), 0);
+        ::ReleaseDC(nullptr, dc);
+        return found ? want : std::wstring(L"Consolas");
+    }
+
+    /// Caret blink (0 = steady) and crash-recovery period (0 = off) from Preferences.
+    void apply_timers() {
+        if (settings_.caret_blink_ms > 0) {
+            ::SetTimer(hwnd_, kTimerCaret, static_cast<UINT>(settings_.caret_blink_ms), nullptr);
+        } else {
+            // Keep the timer for the doc-map/function-list housekeeping but stop blinking.
+            ::SetTimer(hwnd_, kTimerCaret, 500, nullptr);
+        }
+        if (settings_.backup_interval_seconds > 0) {
+            ::SetTimer(hwnd_, kTimerRecovery,
+                       static_cast<UINT>(settings_.backup_interval_seconds) * 1000U, nullptr);
+        } else {
+            ::KillTimer(hwnd_, kTimerRecovery);
+        }
+    }
+
+    /// 最近開啟的檔案歷程 limit (Preferences), capped by the menu's command range.
+    std::size_t recent_limit() const noexcept {
+        return std::min<std::size_t>(static_cast<std::size_t>(std::max(0, settings_.recent_files_max)),
+                                     kMaxRecentFiles);
+    }
+
     void add_new_tab() {
         tabs_.emplace_back();
         tabs_.back().untitled_no = ++untitled_counter_;
+        apply_new_document_defaults(tabs_.back());
         activate_tab(tabs_.size() - 1);
         sync_tabs_ui();
     }
@@ -3732,15 +3798,17 @@ class MainWindow {
         FifAsyncResult res;
         res.needle = arg->params.needle;
         try {
-            const auto q = search::compile(arg->params.needle, arg->params.options);
+            const auto q = search::compile(arg->params.needle, arg->params.options);  // on-disk text: CRLF kept
             if (arg->params.do_replace) {
                 res.is_replace = true;
-                res.report = search::replace_in_files(arg->params.root, q, arg->params.replacement,
-                                                      arg->params.use_regex,
-                                                      arg->params.glob_filter, arg->params.recursive);
+                res.report = search::replace_in_files(
+                    arg->params.root, q, arg->params.replacement, arg->params.use_regex,
+                    arg->params.glob_filter, arg->params.recursive, kFifMaxFileBytes,
+                    arg->params.include_hidden);
             } else {
                 res.hits = search::find_in_files(arg->params.root, q, arg->params.glob_filter,
-                                                 arg->params.recursive);
+                                                 arg->params.recursive, kFifMaxFileBytes,
+                                                 arg->params.include_hidden);
             }
         } catch (const std::exception& e) {
             res.error = e.what();
@@ -4237,7 +4305,7 @@ class MainWindow {
 
     std::size_t replace_all_open_documents(const std::string& needle, const std::string& rep,
                                            const search::SearchOptions& opts) {
-        const auto q = search::compile(needle, opts);
+        const auto q = compile_buffer_query(needle, opts);
         const std::string rep_x = effective_replacement(rep, opts);
         std::size_t total = 0;
         for (auto& t : tabs_) {
@@ -4294,7 +4362,7 @@ class MainWindow {
                 auto& tab = active_tab();
                 const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
                 if (r.in_selection && !s.is_empty() && !tab.hex_mode) {
-                    const auto q = search::compile(needle, opts);
+                    const auto q = compile_buffer_query(needle, opts);
                     const std::string& text = tab.buffer.text();
                     n = search::count_matches_in_range(q, text, utf8::char_to_byte(text, s.start()),
                                                        utf8::char_to_byte(text, s.end()));
@@ -4327,7 +4395,7 @@ class MainWindow {
                     n = replace_in_selection(needle, to_utf8(r.replace_with), opts);
                 } else {
                     auto& tab = active_tab();
-                    const auto q = search::compile(needle, opts);
+                    const auto q = compile_buffer_query(needle, opts);
                     const auto res = search::replace_all_counted(
                         q, tab.buffer.text(), effective_replacement(to_utf8(r.replace_with), opts),
                         opts.use_regex);
@@ -4367,12 +4435,13 @@ class MainWindow {
                 }
                 FifParams p;
                 p.needle = needle;
-                p.replacement = effective_replacement(to_utf8(r.replace_with), opts);
+                p.replacement = effective_replacement(to_utf8(r.replace_with), opts, false);
                 p.root = root;
                 p.glob_filter = to_utf8(r.filters);
                 p.use_regex = opts.use_regex;
                 p.do_replace = replace;
                 p.recursive = r.recursive;
+                p.include_hidden = r.include_hidden;
                 p.options = opts;
                 start_fif_async(p);
                 report_find(replace ? L"在檔案中取代：執行中…" : L"在檔案中尋找：搜尋中…",
@@ -4456,8 +4525,8 @@ class MainWindow {
         auto& rf = settings_.recent_files;
         rf.erase(std::remove(rf.begin(), rf.end(), s), rf.end());
         rf.insert(rf.begin(), s);
-        if (rf.size() > kMaxRecentFiles) {
-            rf.resize(kMaxRecentFiles);
+        if (rf.size() > recent_limit()) {
+            rf.resize(recent_limit());
         }
         rebuild_recent_menu();
     }
@@ -4550,6 +4619,7 @@ class MainWindow {
         if (tabs_.size() == 1) {
             tabs_[0] = DocumentTab{};
             tabs_[0].untitled_no = ++untitled_counter_;
+            apply_new_document_defaults(tabs_[0]);
             active_idx_ = 0;
             right_tab_idx_ = 0;
             diff_mode_ = false;
@@ -5736,6 +5806,12 @@ class MainWindow {
         dialogs::show_windows_dialog(hwnd_, host, chrome().is_dark);
     }
 
+    /// Row height without extra spacing (pixels), for the px <-> multiplier conversion.
+    double base_row_px() const noexcept {
+        const double mult = view_opts_.line_spacing > 0.0 ? view_opts_.line_spacing : 1.0;
+        return std::max(8.0, static_cast<double>(line_h_) / mult);
+    }
+
     dialogs::PreferencesModel preferences_from_settings() {
         store_view_options_to_settings();
         const auto& s = settings_;
@@ -5746,7 +5822,26 @@ class MainWindow {
         m.highlight_current_line = s.view_highlight_current_line;
         m.multi_edit = s.view_multi_edit;
         m.scroll_beyond_last_line = s.view_scroll_beyond_last_line;
-        m.line_spacing = std::clamp(static_cast<int>(std::lround((s.view_line_spacing - 1.0) * 10.0)), 0, 8);
+        m.line_spacing = s.line_spacing_px >= 0
+                             ? std::clamp(s.line_spacing_px, 0, 8)
+                             : std::clamp(static_cast<int>(std::lround((s.view_line_spacing - 1.0) *
+                                                                       base_row_px())),
+                                          0, 8);
+        m.caret_blink_ms = s.caret_blink_ms;
+        m.show_statusbar = s.show_statusbar;
+        m.tab_close_button = s.tab_close_button;
+        m.tab_double_click_close = s.tab_double_click_close;
+        m.new_doc_eol = static_cast<dialogs::NewDocEol>(std::clamp(s.new_doc_eol, 0, 2));
+        m.new_doc_encoding = static_cast<dialogs::NewDocEncoding>(std::clamp(s.new_doc_encoding, 0, 4));
+        m.new_doc_language.clear();
+        if (const auto* li = highlight::find_language(s.new_doc_language); li != nullptr) {
+            m.new_doc_language = li->id == "plain" ? std::wstring() : to_wide(std::string(li->display_name));
+        }
+        m.remember_session = s.remember_session;
+        m.backup_interval_seconds = s.backup_interval_seconds;
+        m.auto_detect_file_status = s.auto_detect_file_status;
+        m.single_instance = s.single_instance;
+        m.font_name = to_wide(s.font_name);
         m.dark_mode = chrome().is_dark;
         m.theme = editor_theme_name(editor_theme());
         m.show_line_numbers = s.show_line_numbers;
@@ -5760,10 +5855,20 @@ class MainWindow {
         m.match_brace_highlight = s.view_brace_highlight;
         m.autocomplete = s.autocomplete;
         m.autocomplete_from_char = s.autocomplete_from_char;
-        m.auto_close_paren = m.auto_close_bracket = m.auto_close_brace = s.view_auto_close_brackets;
-        m.auto_close_dquote = m.auto_close_squote = s.view_auto_close_quotes;
+        m.auto_close_paren = s.auto_close_paren;
+        m.auto_close_bracket = s.auto_close_bracket;
+        m.auto_close_brace = s.auto_close_brace;
+        m.auto_close_dquote = s.auto_close_dquote;
+        m.auto_close_squote = s.auto_close_squote;
+        if (!(s.auto_close_paren || s.auto_close_bracket || s.auto_close_brace) &&
+            s.view_auto_close_brackets) {  // settings written before the per-pair flags
+            m.auto_close_paren = m.auto_close_bracket = m.auto_close_brace = true;
+        }
+        if (!(s.auto_close_dquote || s.auto_close_squote) && s.view_auto_close_quotes) {
+            m.auto_close_dquote = m.auto_close_squote = true;
+        }
         m.font_points = s.font_size;
-        m.recent_files_max = static_cast<int>(kMaxRecentFiles);
+        m.recent_files_max = static_cast<int>(recent_limit());
         return m;
     }
 
@@ -5776,7 +5881,41 @@ class MainWindow {
         s.view_highlight_current_line = m.highlight_current_line;
         s.view_multi_edit = m.multi_edit;
         s.view_scroll_beyond_last_line = m.scroll_beyond_last_line;
-        s.view_line_spacing = 1.0 + std::clamp(m.line_spacing, 0, 8) * 0.1;
+        s.line_spacing_px = std::clamp(m.line_spacing, 0, 8);
+        s.view_line_spacing = 1.0 + static_cast<double>(s.line_spacing_px) / base_row_px();
+        s.caret_blink_ms = std::clamp(m.caret_blink_ms, 0, 5000);
+        s.show_statusbar = m.show_statusbar;
+        s.tab_close_button = m.tab_close_button;
+        s.tab_double_click_close = m.tab_double_click_close;
+        s.new_doc_eol = static_cast<int>(m.new_doc_eol);
+        s.new_doc_encoding = static_cast<int>(m.new_doc_encoding);
+        s.new_doc_language.clear();
+        for (const auto& li : highlight::languages()) {
+            if (!m.new_doc_language.empty() &&
+                m.new_doc_language == to_wide(std::string(li.display_name))) {
+                s.new_doc_language = std::string(li.id);
+            }
+        }
+        s.remember_session = m.remember_session;
+        s.backup_interval_seconds = std::clamp(m.backup_interval_seconds, 0, 3600);
+        s.auto_detect_file_status = m.auto_detect_file_status;
+        s.single_instance = m.single_instance;
+        const std::string face = to_utf8(m.font_name);
+        const bool face_changed = !face.empty() && face != s.font_name;
+        if (!face.empty()) {
+            s.font_name = face;
+        }
+        s.recent_files_max = std::clamp(m.recent_files_max, 0, static_cast<int>(kMaxRecentFiles));
+        if (s.recent_files.size() > recent_limit()) {
+            s.recent_files.resize(recent_limit());
+        }
+        rebuild_recent_menu();
+        s.auto_close_paren = m.auto_close_paren;
+        s.auto_close_bracket = m.auto_close_bracket;
+        s.auto_close_brace = m.auto_close_brace;
+        s.auto_close_dquote = m.auto_close_dquote;
+        s.auto_close_squote = m.auto_close_squote;
+        apply_timers();
         s.show_line_numbers = m.show_line_numbers;
         s.view_show_bookmark_margin = m.show_bookmark_margin;
         s.view_show_fold_margin = m.show_fold_margin;
@@ -5803,7 +5942,7 @@ class MainWindow {
         if (m.dark_mode != chrome().is_dark) {
             toggle_dark_theme();
         }
-        if (font_changed) {
+        if (font_changed || face_changed) {
             rebuild_fonts();
         }
         layout_children();
@@ -5882,14 +6021,17 @@ class MainWindow {
             widest = std::max(widest, static_cast<int>(ws.size()));
         }
         ::SendMessageW(ac_popup_, LB_SETCURSEL, 0, 0);
-        // Position under the caret (folded / wrapped rows are approximated by line index).
+        // Position under the word start, through the editor's visual-row mapping so folded
+        // and wrapped rows are accounted for.
         HWND canvas = active_canvas();
-        const std::size_t ln = tab.buffer.char_to_line(b);
-        const std::size_t cell =
-            char_index_to_cell_col(tab.buffer.line_text(ln), a - tab.buffer.line_to_char(ln));
-        POINT pt{text_origin_x(tab) +
-                     static_cast<int>(cell > tab.left_col ? cell - tab.left_col : 0) * char_w_,
-                 static_cast<int>(ln > tab.top_line ? ln - tab.top_line + 1 : 1) * line_h_};
+        const auto* vrows = view_rows(canvas, tab);
+        const std::size_t row = view_row_of_pos(vrows, tab, a);
+        const VisualRow vr = view_row_at(vrows, tab, row);
+        const std::size_t cell = cell_in_row(tab, vr, a);
+        const std::size_t hscroll = settings_.word_wrap ? 0 : tab.left_col;
+        POINT pt{text_origin_x(tab) + static_cast<int>(cell > hscroll ? cell - hscroll : 0) * char_w_,
+                 canvas_top_pad() +
+                     static_cast<int>(row >= tab.top_line ? row - tab.top_line + 1 : 1) * line_h_};
         ::ClientToScreen(canvas, &pt);
         const int item_h = static_cast<int>(::SendMessageW(ac_popup_, LB_GETITEMHEIGHT, 0, 0));
         const int rows = std::min<int>(static_cast<int>(ac_items_.size()), 10);
@@ -6150,7 +6292,7 @@ class MainWindow {
                 .whole_word = false,
                 .use_regex = false,
             };
-            const auto q = search::compile(to_utf8(w), opts);
+            const auto q = compile_buffer_query(to_utf8(w), opts);
             const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
             const std::size_t b0 = utf8::char_to_byte(tab.buffer.text(), sel.start());
             const std::size_t b1 = utf8::char_to_byte(tab.buffer.text(), sel.end());
@@ -6393,7 +6535,7 @@ class MainWindow {
         for (std::size_t i = 0; i < geo.size(); ++i) {
             if (::PtInRect(&geo[i].rc, pt) != 0) {
                 if (on_close != nullptr) {
-                    *on_close = ::PtInRect(&geo[i].close_rc, pt) != 0;
+                    *on_close = settings_.tab_close_button && ::PtInRect(&geo[i].close_rc, pt) != 0;
                 }
                 return static_cast<int>(i);
             }
@@ -6482,7 +6624,7 @@ class MainWindow {
                 GdiObjectGuard br(::CreateSolidBrush(RGB(0xE8, 0x48, 0x3C)));
                 ::FillRect(mem, &c, static_cast<HBRUSH>(br.get()));
             }
-            if (is_active || hovered) {
+            if ((is_active || hovered) && settings_.tab_close_button) {
                 GdiObjectGuard pen(::CreatePen(PS_SOLID, std::max(1, dpi_scale(1)),
                                                close_hot ? RGB(0xFF, 0xFF, 0xFF)
                                                          : (dark ? RGB(0xC0, 0xC0, 0xC0)
@@ -6658,6 +6800,8 @@ class MainWindow {
             const int hit = self->tab_hit_test(x, y, nullptr);
             if (hit < 0) {
                 self->handle_command(kCmdFileNew);
+            } else if (self->settings_.tab_double_click_close) {
+                self->close_tab_via_command(static_cast<std::size_t>(hit));
             }
             return 0;
         }
@@ -7427,7 +7571,7 @@ class MainWindow {
         if (tabs_.empty() || active_tab().hex_mode || pattern.empty()) {
             return 0;
         }
-        const auto q = search::compile(pattern, opts);
+        const auto q = compile_buffer_query(pattern, opts);
         return search::count_matches(q, active_tab().buffer.text());
     }
 
@@ -7438,7 +7582,7 @@ class MainWindow {
             return 0;
         }
         auto& tab = active_tab();
-        const auto q = search::compile(pattern, opts);
+        const auto q = compile_buffer_query(pattern, opts);
         const std::string& text = tab.buffer.text();
         const auto hits = search::find_all(q, text);
         auto& st = refresh_fold_cache(tab);
@@ -7471,7 +7615,7 @@ class MainWindow {
         if (s.is_empty()) {
             return 0;
         }
-        const auto q = search::compile(pattern, opts);
+        const auto q = compile_buffer_query(pattern, opts);
         const std::string& text = tab.buffer.text();
         const std::size_t b0 = utf8::char_to_byte(text, s.start());
         const std::size_t b1 = utf8::char_to_byte(text, s.end());
@@ -7496,7 +7640,7 @@ class MainWindow {
         if (pattern.empty() || tabs_.empty()) {
             return 0;
         }
-        const auto q = search::compile(pattern, opts);
+        const auto q = compile_buffer_query(pattern, opts);
         std::vector<std::size_t> docs;
         if (all_open) {
             for (std::size_t i = 0; i < tabs_.size(); ++i) {
@@ -8890,9 +9034,34 @@ class MainWindow {
         };
     }
 
-    /// Replacement text as typed, with Extended-mode escapes resolved.
-    std::string effective_replacement(const std::string& rep, const search::SearchOptions& o) const {
-        return o.extended ? search::unescape_extended(rep) : rep;
+    /// Replacement text as typed, with Extended-mode escapes resolved. Documents keep LF-only
+    /// text in memory (the file EOL is applied on save), so for in-buffer replacements a typed
+    /// \r\n becomes \n; find-in-files works on the on-disk bytes and keeps it.
+    std::string effective_replacement(const std::string& rep, const search::SearchOptions& o,
+                                      bool in_buffer = true) const {
+        if (!o.extended) {
+            return rep;
+        }
+        std::string out = search::unescape_extended(rep);
+        if (in_buffer) {
+            for (std::size_t p = out.find("\r\n"); p != std::string::npos; p = out.find("\r\n", p)) {
+                out.erase(p, 1);
+            }
+        }
+        return out;
+    }
+
+    /// Query for the in-memory (LF-only) document text: a typed \r\n in Extended or regex mode
+    /// means one line break, as in Notepad++ on a CRLF document.
+    static search::CompiledQuery compile_buffer_query(std::string needle,
+                                                      const search::SearchOptions& o) {
+        if (o.extended || o.use_regex) {
+            for (std::size_t p = needle.find("\\r\\n"); p != std::string::npos;
+                 p = needle.find("\\r\\n", p)) {
+                needle.erase(p, 2);
+            }
+        }
+        return search::compile(needle, o);
     }
 
     void run_find_next(bool forward) {
@@ -8902,7 +9071,7 @@ class MainWindow {
         }
         auto& tab = active_tab();
         try {
-            const auto q = search::compile(needle, current_search_options());
+            const auto q = compile_buffer_query(needle, current_search_options());
             const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
             const std::size_t b0 = utf8::char_to_byte(tab.buffer.text(), sel.start());
             const std::size_t b1 = utf8::char_to_byte(tab.buffer.text(), sel.end());
@@ -8942,7 +9111,7 @@ class MainWindow {
         }
         try {
             const auto opts = current_search_options();
-            const auto q = search::compile(needle, opts);
+            const auto q = compile_buffer_query(needle, opts);
             const std::string rep_x = effective_replacement(rep, opts);
             if (replace_all_flag) {
                 const auto res = search::replace_all_counted(q, tab.buffer.text(), rep_x,
@@ -11702,7 +11871,7 @@ class MainWindow {
                 }
                 return 0;
             case WM_ACTIVATEAPP:
-                if (wp != FALSE) {
+                if (wp != FALSE && self->settings_.auto_detect_file_status) {
                     ::PostMessageW(hwnd, kMsgCheckDisk, 0, 0);
                 }
                 break;
@@ -11889,7 +12058,8 @@ class MainWindow {
             }
             case WM_TIMER:
                 if (wp == kTimerCaret) {
-                    self->caret_visible_ = !self->caret_visible_;
+                    self->caret_visible_ =
+                        self->settings_.caret_blink_ms > 0 ? !self->caret_visible_ : true;
                     self->invalidate_canvases();
                     // Catch scrollbar drags / keyboard scrolling for the document map.
                     if (!self->tabs_.empty() &&

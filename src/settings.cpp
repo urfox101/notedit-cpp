@@ -163,6 +163,25 @@ std::string Settings::to_json() const {
     b("view_scroll_beyond_last_line", view_scroll_beyond_last_line);
     b("view_tab_inserts_spaces", view_tab_inserts_spaces);
     b("view_multi_edit", view_multi_edit);
+    n("caret_blink_ms", caret_blink_ms);
+    n("new_doc_eol", new_doc_eol);
+    n("new_doc_encoding", new_doc_encoding);
+    oss << "  \"new_doc_language\": " << json_escape(new_doc_language) << ",\n";
+    b("show_statusbar", show_statusbar);
+    b("tab_close_button", tab_close_button);
+    b("tab_double_click_close", tab_double_click_close);
+    b("remember_session", remember_session);
+    n("backup_interval_seconds", backup_interval_seconds);
+    b("auto_detect_file_status", auto_detect_file_status);
+    b("single_instance", single_instance);
+    oss << "  \"font_name\": " << json_escape(font_name) << ",\n";
+    n("recent_files_max", recent_files_max);
+    b("auto_close_paren", auto_close_paren);
+    b("auto_close_bracket", auto_close_bracket);
+    b("auto_close_brace", auto_close_brace);
+    b("auto_close_dquote", auto_close_dquote);
+    b("auto_close_squote", auto_close_squote);
+    n("line_spacing_px", line_spacing_px);
     oss << "  \"view_line_spacing\": " << view_line_spacing << ",\n";
     oss << "  \"run_history\": ";
     write_string_array(oss, run_history);
@@ -256,6 +275,35 @@ Settings Settings::from_json(std::string_view json_text) {
     extract_int("find_options", s.find_options, -1, 1 << 20);
     extract_bool("autocomplete", s.autocomplete);
     extract_int("autocomplete_from_char", s.autocomplete_from_char, 1, 9);
+    extract_int("caret_blink_ms", s.caret_blink_ms, 0, 5000);
+    extract_int("new_doc_eol", s.new_doc_eol, 0, 2);
+    extract_int("new_doc_encoding", s.new_doc_encoding, 0, 4);
+    extract_bool("show_statusbar", s.show_statusbar);
+    extract_bool("tab_close_button", s.tab_close_button);
+    extract_bool("tab_double_click_close", s.tab_double_click_close);
+    extract_bool("remember_session", s.remember_session);
+    extract_int("backup_interval_seconds", s.backup_interval_seconds, 0, 3600);
+    extract_bool("auto_detect_file_status", s.auto_detect_file_status);
+    extract_bool("single_instance", s.single_instance);
+    extract_int("recent_files_max", s.recent_files_max, 0, 30);
+    extract_bool("auto_close_paren", s.auto_close_paren);
+    extract_bool("auto_close_bracket", s.auto_close_bracket);
+    extract_bool("auto_close_brace", s.auto_close_brace);
+    extract_bool("auto_close_dquote", s.auto_close_dquote);
+    extract_bool("auto_close_squote", s.auto_close_squote);
+    extract_int("line_spacing_px", s.line_spacing_px, -1, 8);
+    const auto extract_plain_string = [&](const char* key, std::string& target) {
+        const std::regex re(std::string("\"") + key + R"re("\s*:\s*"([^"\\]*)")re");
+        std::smatch m;
+        if (std::regex_search(text, m, re)) {
+            target = m[1].str();
+        }
+    };
+    extract_plain_string("new_doc_language", s.new_doc_language);
+    extract_plain_string("font_name", s.font_name);
+    if (s.font_name.empty()) {
+        s.font_name = "Consolas";
+    }
     return s;
 }
 
