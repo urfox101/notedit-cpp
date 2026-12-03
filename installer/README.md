@@ -24,6 +24,8 @@
 
 輸出檔名為 `notedit-cpp-v{AppVersion}-windows-x86_64-setup.exe`。腳本中的路徑都相對於 `installer\` 資料夾。
 
+預設安裝資料夾是 `NotEdit-Cpp`（每位使用者安裝時為 `%LOCALAPPDATA%\Programs\NotEdit-Cpp`），不會覆蓋 Rust 版 NotEdit 的 `NotEdit` 資料夾。右鍵選單的登錄機碼名稱（`NotEdit`）則與 Rust 版相同：兩者都安裝時，勾選 `contextmenu` 會讓「使用 NotEdit 開啟」改指向這一版，解除安裝這一版時該選單項目會被移除。
+
 ## 安裝選項（Tasks）
 
 | 選項 | 預設 | 作用 |
