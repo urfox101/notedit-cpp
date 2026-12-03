@@ -1523,6 +1523,9 @@ class MainWindow {
         status_hwnd_ = ::CreateWindowExW(0, STATUSCLASSNAMEW, L"",
                                          WS_CHILD | WS_VISIBLE | SBARS_SIZEGRIP, 0, 0, 0, 0, hwnd_,
                                          reinterpret_cast<HMENU>(kIdStatusBar), hinst_, nullptr);
+        ::SetWindowLongPtrW(status_hwnd_, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(this));
+        status_old_proc_ = reinterpret_cast<WNDPROC>(::SetWindowLongPtrW(
+            status_hwnd_, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(&status_subclass_proc)));
         side_hwnd_ =
             ::CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
                               WS_CHILD | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, 0, 0, 0,
@@ -5980,13 +5983,14 @@ class MainWindow {
         panel_bg_brush_ = ::CreateSolidBrush(to_colorref(c.palette.background));
         apply_dark_titlebar();
         if (status_hwnd_ != nullptr) {
-            ::SendMessageW(status_hwnd_, SB_SETBKCOLOR, 0,
-                           // Status text stays black (no owner-draw), so dark themes use a
-                           // muted grey-blue strip that keeps the text readable.
-                           static_cast<LPARAM>(c.is_dark ? RGB(0x9D, 0xA5, 0xB4) : CLR_DEFAULT));
+            // Dark themes paint the status bar themselves (status_subclass_proc).
+            ::SendMessageW(status_hwnd_, SB_SETBKCOLOR, 0, static_cast<LPARAM>(CLR_DEFAULT));
         }
         if (doc_map_.hwnd() != nullptr) {
             doc_map_.set_colors(c);
+        }
+        if (hwnd_ != nullptr) {
+            ::DrawMenuBar(hwnd_);
         }
         update_toolbar_theme_tooltip();
         invalidate_toolbar();
@@ -6000,6 +6004,144 @@ class MainWindow {
             ::RedrawWindow(inc_bar_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
         }
         refresh_doc_map();
+    }
+
+    /// Status bar painted from chrome() colours in dark themes; light themes keep the
+    /// native look.
+    static LRESULT CALLBACK status_subclass_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+        auto* self = reinterpret_cast<MainWindow*>(::GetWindowLongPtrW(h, GWLP_USERDATA));
+        if (self == nullptr || self->status_old_proc_ == nullptr) {
+            return ::DefWindowProcW(h, msg, wp, lp);
+        }
+        if (self->chrome().is_dark) {
+            if (msg == WM_ERASEBKGND) {
+                return 1;
+            }
+            if (msg == WM_PAINT) {
+                PAINTSTRUCT ps{};
+                HDC dc = ::BeginPaint(h, &ps);
+                self->paint_dark_status(h, dc);
+                ::EndPaint(h, &ps);
+                return 0;
+            }
+        }
+        return ::CallWindowProcW(self->status_old_proc_, h, msg, wp, lp);
+    }
+
+    void paint_dark_status(HWND h, HDC dc) {
+        RECT rc{};
+        ::GetClientRect(h, &rc);
+        const COLORREF bg = RGB(0x2B, 0x30, 0x38);
+        const COLORREF sep = RGB(0x45, 0x4B, 0x55);
+        HBRUSH bgb = ::CreateSolidBrush(bg);
+        ::FillRect(dc, &rc, bgb);
+        ::DeleteObject(bgb);
+        HFONT font = reinterpret_cast<HFONT>(::SendMessageW(h, WM_GETFONT, 0, 0));
+        HGDIOBJ old_font = font != nullptr ? ::SelectObject(dc, font) : nullptr;
+        ::SetBkMode(dc, TRANSPARENT);
+        ::SetTextColor(dc, frame_fg());
+        HBRUSH sepb = ::CreateSolidBrush(sep);
+        const int parts = static_cast<int>(::SendMessageW(h, SB_GETPARTS, 0, 0));
+        for (int i = 0; i < parts; ++i) {
+            RECT pr{};
+            ::SendMessageW(h, SB_GETRECT, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&pr));
+            const auto len = LOWORD(::SendMessageW(h, SB_GETTEXTLENGTHW, static_cast<WPARAM>(i), 0));
+            std::wstring s(static_cast<std::size_t>(len) + 1, L'\0');
+            ::SendMessageW(h, SB_GETTEXTW, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(s.data()));
+            s.resize(len);
+            RECT tr = pr;
+            tr.left += dpi_scale(4);
+            ::DrawTextW(dc, s.c_str(), static_cast<int>(s.size()), &tr,
+                        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX |
+                            (i + 1 < parts ? DT_END_ELLIPSIS : 0U));
+            if (i + 1 < parts) {
+                RECT line{pr.right - 1, pr.top + 2, pr.right, pr.bottom - 2};
+                ::FillRect(dc, &line, sepb);
+            }
+        }
+        ::DeleteObject(sepb);
+        if (old_font != nullptr) {
+            ::SelectObject(dc, old_font);
+        }
+    }
+
+    // ---- dark menu bar (undocumented UAH messages used by uxtheme for the menu bar)
+    struct UahMenu {
+        HMENU hmenu;
+        HDC hdc;
+        DWORD flags;
+    };
+    struct UahMenuItem {
+        int position;
+        DWORD metrics[8];
+        DWORD popup_metrics[5];
+    };
+    struct UahDrawMenuItem {
+        DRAWITEMSTRUCT dis;
+        UahMenu um;
+        UahMenuItem umi;
+    };
+    static constexpr UINT kWmUahDrawMenu = 0x0091;
+    static constexpr UINT kWmUahDrawMenuItem = 0x0092;
+
+    void uah_draw_menu_bar(const UahMenu& um) {
+        MENUBARINFO mbi{};
+        mbi.cbSize = sizeof(mbi);
+        if (::GetMenuBarInfo(hwnd_, OBJID_MENU, 0, &mbi) == FALSE) {
+            return;
+        }
+        RECT wr{};
+        ::GetWindowRect(hwnd_, &wr);
+        ::OffsetRect(&mbi.rcBar, -wr.left, -wr.top);
+        ::FillRect(um.hdc, &mbi.rcBar, frame_bg_brush_);
+    }
+
+    void uah_draw_menu_item(UahDrawMenuItem& d) {
+        wchar_t text[256]{};
+        MENUITEMINFOW mii{};
+        mii.cbSize = sizeof(mii);
+        mii.fMask = MIIM_STRING;
+        mii.dwTypeData = text;
+        mii.cch = 255;
+        ::GetMenuItemInfoW(d.um.hmenu, static_cast<UINT>(d.umi.position), TRUE, &mii);
+        const UINT st = d.dis.itemState;
+        COLORREF bg = frame_bg();
+        COLORREF fg = frame_fg();
+        if ((st & (ODS_HOTLIGHT | ODS_SELECTED)) != 0) {
+            bg = RGB(0x3E, 0x45, 0x50);
+        }
+        if ((st & (ODS_GRAYED | ODS_DISABLED | ODS_INACTIVE)) != 0) {
+            fg = RGB(0x80, 0x86, 0x8E);
+        }
+        HBRUSH b = ::CreateSolidBrush(bg);
+        ::FillRect(d.um.hdc, &d.dis.rcItem, b);
+        ::DeleteObject(b);
+        ::SetBkMode(d.um.hdc, TRANSPARENT);
+        ::SetTextColor(d.um.hdc, fg);
+        UINT fmt = DT_CENTER | DT_SINGLELINE | DT_VCENTER;
+        if ((st & ODS_NOACCEL) != 0) {
+            fmt |= DT_HIDEPREFIX;
+        }
+        ::DrawTextW(d.um.hdc, text, -1, &d.dis.rcItem, fmt);
+    }
+
+    /// Covers the light 1px line Windows draws under the menu bar.
+    void paint_menu_bar_underline() {
+        if (!chrome().is_dark || ::GetMenu(hwnd_) == nullptr) {
+            return;
+        }
+        RECT cr{};
+        ::GetClientRect(hwnd_, &cr);
+        ::MapWindowPoints(hwnd_, nullptr, reinterpret_cast<POINT*>(&cr), 2);
+        RECT wr{};
+        ::GetWindowRect(hwnd_, &wr);
+        ::OffsetRect(&cr, -wr.left, -wr.top);
+        RECT line = cr;
+        line.bottom = line.top;
+        line.top = line.top - 1;
+        HDC dc = ::GetWindowDC(hwnd_);
+        ::FillRect(dc, &line, frame_bg_brush_);
+        ::ReleaseDC(hwnd_, dc);
     }
 
     COLORREF frame_bg() const noexcept {
@@ -10499,6 +10641,24 @@ class MainWindow {
             case kMsgCheckDisk:
                 self->check_disk_changes();
                 return 0;
+            case kWmUahDrawMenu:
+                if (self->chrome().is_dark) {
+                    self->uah_draw_menu_bar(*reinterpret_cast<UahMenu*>(lp));
+                    return TRUE;
+                }
+                break;
+            case kWmUahDrawMenuItem:
+                if (self->chrome().is_dark) {
+                    self->uah_draw_menu_item(*reinterpret_cast<UahDrawMenuItem*>(lp));
+                    return TRUE;
+                }
+                break;
+            case WM_NCPAINT:
+            case WM_NCACTIVATE: {
+                const LRESULT r = ::DefWindowProcW(hwnd, msg, wp, lp);
+                self->paint_menu_bar_underline();
+                return r;
+            }
             case WM_CTLCOLORLISTBOX:
             case WM_CTLCOLOREDIT:
             case WM_CTLCOLORSTATIC:
@@ -11198,6 +11358,7 @@ class MainWindow {
     int tab_hover_button_{-1};
     std::size_t doc_map_last_top_{0};
     // pass 2b-1
+    WNDPROC status_old_proc_{nullptr};
     bool search_extended_{false};
     bool search_dot_nl_{false};
     bool mark_bookmarks_lines_{false};
