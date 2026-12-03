@@ -133,7 +133,20 @@ void fold_braces(const std::vector<LineInfo>& lines, std::string_view open_chars
     }
 }
 
-void fold_multiline_constructs(const std::vector<LineInfo>& lines, Collector& out) {
+/// True when the construct left open at the end of the line is a string (a raw or
+/// triple-quoted string literal) inside a statement: those are not fold points, unlike
+/// block comments and docstrings.
+bool opens_string(const LineInfo& li) {
+    if (li.toks.empty() || li.toks.back().kind != hl::TokenKind::String ||
+        li.toks.back().start + li.toks.back().length < li.text.size()) {
+        return false;
+    }
+    // A string that is the whole statement (a docstring) still folds.
+    return li.toks.back().start != li.text.find_first_not_of(" \t");
+}
+
+void fold_multiline_constructs(const std::vector<LineInfo>& lines, bool skip_strings,
+                               Collector& out) {
     std::size_t start = 0;
     bool open = false;
     for (std::size_t i = 0; i < lines.size(); ++i) {
@@ -142,7 +155,7 @@ void fold_multiline_constructs(const std::vector<LineInfo>& lines, Collector& ou
         if (in && !outs && open) {
             out.add(start, i);
             open = false;
-        } else if (!in && outs) {
+        } else if (!in && outs && !(skip_strings && opens_string(lines[i]))) {
             start = i;
             open = true;
         }
@@ -158,6 +171,7 @@ struct IndentEntry {
 void fold_indent(const std::vector<LineInfo>& lines, Collector& out) {
     std::vector<IndentEntry> stack;
     long paren = 0;
+    std::size_t last_code = static_cast<std::size_t>(-1);
     for (std::size_t i = 0; i < lines.size(); ++i) {
         const auto& li = lines[i];
         const bool continuation = li.in.spans_lines() || paren > 0;
@@ -172,6 +186,15 @@ void fold_indent(const std::vector<LineInfo>& lines, Collector& out) {
                     ++paren;
                 } else if ((ch == ')' || ch == ']' || ch == '}') && paren > 0) {
                     --paren;
+                }
+            }
+        }
+        if (continuation && !li.blank) {
+            // inside a multi-line string or bracket: belongs to the blocks enclosing the
+            // statement it continues (not to a block that statement itself would open)
+            for (auto& e : stack) {
+                if (e.line != last_code) {
+                    e.last = i;
                 }
             }
         }
@@ -208,6 +231,7 @@ void fold_indent(const std::vector<LineInfo>& lines, Collector& out) {
             e.last = i;
         }
         stack.push_back(IndentEntry{i, indent, i});
+        last_code = i;
     }
     for (const auto& e : stack) {
         out.add(e.line, e.last);
@@ -660,13 +684,14 @@ std::vector<FoldRange> compute_fold_ranges(std::string_view lang, std::string_vi
     }
 
     Collector c;
-    fold_multiline_constructs(lines, c);
-
     static const std::unordered_set<std::string_view> kBrace = {
         "c",      "cpp",        "csharp", "css",   "dart",  "go",   "java",
         "javascript", "kotlin", "objc",   "perl",  "php",   "powershell", "r",
         "ruby",   "rust",       "scala",  "shell", "swift", "tcl",  "typescript",
         "lua",    "html"};
+    // Code: multi-line strings (raw / triple-quoted) are not fold points; comments are.
+    fold_multiline_constructs(lines, kBrace.contains(id) || id == "python", c);
+
     if (id == "json") {
         fold_braces(lines, "{[", "}]", c);
     } else if (id == "lisp") {
