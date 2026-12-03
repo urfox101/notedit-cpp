@@ -14,6 +14,19 @@
 - **28 枚 Fluent 風格 SVG 向量圖示**：收錄於 `assets/icons/`（`app.svg` 為 `64×64` 應用程式圖示，其餘 27 枚為 `24×24` 雙色調工具列圖示），搭配完整中繼資料與視覺來源紀錄 `assets/icons/manifest.json`、支援 GitHub Light / One Dark 即時切換的預覽頁 `assets/icons/preview.html`，以及涵蓋 16 / 24 / 32 / 48 / 64 / 128 / 256 px 的多解析度 `assets/icon.ico`。
 - **零外部相依 C++20 SVG 引擎與 GDI+ 工具列**：`notedit_core` 內建 `notedit::svg` 解析器與 `notedit::icons` 圖示封裝驗證模組；Win32 介面透過 `RT_RCDATA` 內嵌全套 SVG 並以 GDI+（`SvgIconRegistry`）雙緩衝繪製 `NotEditToolbar` 工具列，支援 PerMonitorV2 `WM_DPICHANGED` 即時清除快取重繪、Traditional Chinese 工具提示，以及 GitHub Light / One Dark 主題對比自動調色。
 
+## 下載發行版（v0.8.0）
+
+前往 [GitHub Releases (`v0.8.0`)](https://github.com/urfox101/notedit-cpp/releases/tag/v0.8.0) 下載預先編譯的 Windows x64 版本（靜態連結、無需安裝額外執行期 DLL）：
+
+- **單一可執行檔**：`notedit-cpp-v0.8.0-windows-x86_64.exe`（直接執行即可使用）
+- **完整可攜封裝包**：`notedit-cpp-v0.8.0-windows-x86_64.zip`（含已最佳化精簡的 `notedit.exe`、`assets/icons/` 28 枚 SVG 圖示與預覽頁、`assets/icon.ico`、`README.md`、`LICENSE` 與 `RELEASE_NOTES.md`）
+
+下載後建議以 PowerShell 核對 `SHA256SUMS.txt`：
+```powershell
+Get-FileHash .\notedit-cpp-v0.8.0-windows-x86_64.zip -Algorithm SHA256
+Get-FileHash .\notedit-cpp-v0.8.0-windows-x86_64.exe -Algorithm SHA256
+```
+
 ## 自行建置
 
 ### Windows (MinGW-w64 / GCC + Ninja，含單元測試)
@@ -47,4 +60,4 @@ cmake --build build && ctest --test-dir build --output-on-failure
 
 ## 授權
 
-本專案採用 [MIT License](LICENSE)。
+本專案採用 [MIT License](https://github.com/urfox101/notedit-cpp/blob/v0.8.0/LICENSE)。
