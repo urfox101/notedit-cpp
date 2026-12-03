@@ -1,7 +1,7 @@
 {
   "name": "NotEdit Fluent SVG Icon Pack",
-  "version": "0.8.0",
-  "icon_count": 28,
+  "version": "0.9.0",
+  "icon_count": 42,
   "style": "Windows 11 Fluent-inspired flat geometric vector (stroke-width 1.8, round caps/joins, fill-opacity 0.14 two-tone fills, 2px safe margin on 24x24)",
   "svg_subset_contract": {
     "allowed_elements": [
@@ -512,6 +512,218 @@
         "#2563EB"
       ],
       "description": "Magnifying glass enclosing a minus sign."
+    },
+    {
+      "id": 28,
+      "name": "SaveAll",
+      "key": "save_all",
+      "resource_id_name": "IDR_SVG_SAVE_ALL",
+      "resource_id": 229,
+      "filename": "save_all.svg",
+      "group": "file",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB"
+      ],
+      "description": "Two stacked floppy disks for saving every open document."
+    },
+    {
+      "id": 29,
+      "name": "FileClose",
+      "key": "file_close",
+      "resource_id_name": "IDR_SVG_FILE_CLOSE",
+      "resource_id": 230,
+      "filename": "file_close.svg",
+      "group": "file",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#DC2626"
+      ],
+      "description": "Document page with a red close cross at the lower right."
+    },
+    {
+      "id": 30,
+      "name": "CloseAll",
+      "key": "close_all",
+      "resource_id_name": "IDR_SVG_CLOSE_ALL",
+      "resource_id": 231,
+      "filename": "close_all.svg",
+      "group": "file",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#DC2626"
+      ],
+      "description": "Stacked pages with a red close cross for closing every document."
+    },
+    {
+      "id": 31,
+      "name": "Print",
+      "key": "print",
+      "resource_id_name": "IDR_SVG_PRINT",
+      "resource_id": 232,
+      "filename": "print.svg",
+      "group": "file",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB",
+        "#FFFFFF"
+      ],
+      "description": "Printer body with paper tray and output sheet."
+    },
+    {
+      "id": 32,
+      "name": "SyncVertical",
+      "key": "sync_vertical",
+      "resource_id_name": "IDR_SVG_SYNC_VERTICAL",
+      "resource_id": 233,
+      "filename": "sync_vertical.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9",
+        "#2563EB"
+      ],
+      "description": "Two side-by-side panes with parallel downward arrows."
+    },
+    {
+      "id": 33,
+      "name": "SyncHorizontal",
+      "key": "sync_horizontal",
+      "resource_id_name": "IDR_SVG_SYNC_HORIZONTAL",
+      "resource_id": 234,
+      "filename": "sync_horizontal.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9",
+        "#2563EB"
+      ],
+      "description": "Two stacked panes with parallel rightward arrows."
+    },
+    {
+      "id": 34,
+      "name": "ShowAllChars",
+      "key": "show_all_chars",
+      "resource_id_name": "IDR_SVG_SHOW_ALL_CHARS",
+      "resource_id": 235,
+      "filename": "show_all_chars.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB"
+      ],
+      "description": "Pilcrow paragraph mark with a cobalt whitespace dot."
+    },
+    {
+      "id": 35,
+      "name": "IndentGuide",
+      "key": "indent_guide",
+      "resource_id_name": "IDR_SVG_INDENT_GUIDE",
+      "resource_id": 236,
+      "filename": "indent_guide.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#0EA5E9"
+      ],
+      "description": "Indented text lines with dotted sky-cyan guide columns."
+    },
+    {
+      "id": 36,
+      "name": "DocMap",
+      "key": "doc_map",
+      "resource_id_name": "IDR_SVG_DOC_MAP",
+      "resource_id": 237,
+      "filename": "doc_map.svg",
+      "group": "view",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#2563EB"
+      ],
+      "description": "Page overview with a cobalt viewport rectangle."
+    },
+    {
+      "id": 37,
+      "name": "MacroRecord",
+      "key": "macro_record",
+      "resource_id_name": "IDR_SVG_MACRO_RECORD",
+      "resource_id": 238,
+      "filename": "macro_record.svg",
+      "group": "macro",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#DC2626"
+      ],
+      "description": "Ring with a solid red record dot."
+    },
+    {
+      "id": 38,
+      "name": "MacroStop",
+      "key": "macro_stop",
+      "resource_id_name": "IDR_SVG_MACRO_STOP",
+      "resource_id": 239,
+      "filename": "macro_stop.svg",
+      "group": "macro",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155"
+      ],
+      "description": "Ring with a solid stop square."
+    },
+    {
+      "id": 39,
+      "name": "MacroPlay",
+      "key": "macro_play",
+      "resource_id_name": "IDR_SVG_MACRO_PLAY",
+      "resource_id": 240,
+      "filename": "macro_play.svg",
+      "group": "macro",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#10B981"
+      ],
+      "description": "Emerald-tinted ring with a play triangle."
+    },
+    {
+      "id": 40,
+      "name": "MacroRunMulti",
+      "key": "macro_run_multi",
+      "resource_id_name": "IDR_SVG_MACRO_RUN_MULTI",
+      "resource_id": 241,
+      "filename": "macro_run_multi.svg",
+      "group": "macro",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#10B981"
+      ],
+      "description": "Double play triangles followed by an end bar."
+    },
+    {
+      "id": 41,
+      "name": "MacroSave",
+      "key": "macro_save",
+      "resource_id_name": "IDR_SVG_MACRO_SAVE",
+      "resource_id": 242,
+      "filename": "macro_save.svg",
+      "group": "macro",
+      "viewBox": "0 0 24 24",
+      "palette": [
+        "#334155",
+        "#10B981"
+      ],
+      "description": "Floppy disk with an emerald play triangle label."
     }
   ]
 }

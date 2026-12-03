@@ -1,6 +1,36 @@
 #include <windows.h>
 #include "../include/notedit/resource_ids.hpp"
 
+#include "notedit/version.hpp"
+
+VS_VERSION_INFO VERSIONINFO
+FILEVERSION NOTEDIT_VERSION_MAJOR, NOTEDIT_VERSION_MINOR, NOTEDIT_VERSION_PATCH, 0
+PRODUCTVERSION NOTEDIT_VERSION_MAJOR, NOTEDIT_VERSION_MINOR, NOTEDIT_VERSION_PATCH, 0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "urfox101"
+            VALUE "FileDescription", "NotEdit text and hex editor"
+            VALUE "FileVersion", NOTEDIT_VERSION_STR4
+            VALUE "InternalName", "notedit"
+            VALUE "LegalCopyright", "MIT"
+            VALUE "OriginalFilename", "notedit.exe"
+            VALUE "ProductName", "NotEdit"
+            VALUE "ProductVersion", NOTEDIT_VERSION_STR4
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END
 IDI_APP_ICON ICON "../assets/icon.ico"
 1 RT_MANIFEST "notedit.manifest"
 
@@ -32,3 +62,17 @@ IDR_SVG_ZH_CONVERT RCDATA "../assets/icons/zh_convert.svg"
 IDR_SVG_AI_ASSISTANT RCDATA "../assets/icons/ai_assistant.svg"
 IDR_SVG_ZOOM_IN RCDATA "../assets/icons/zoom_in.svg"
 IDR_SVG_ZOOM_OUT RCDATA "../assets/icons/zoom_out.svg"
+IDR_SVG_SAVE_ALL RCDATA "../assets/icons/save_all.svg"
+IDR_SVG_FILE_CLOSE RCDATA "../assets/icons/file_close.svg"
+IDR_SVG_CLOSE_ALL RCDATA "../assets/icons/close_all.svg"
+IDR_SVG_PRINT RCDATA "../assets/icons/print.svg"
+IDR_SVG_SYNC_VERTICAL RCDATA "../assets/icons/sync_vertical.svg"
+IDR_SVG_SYNC_HORIZONTAL RCDATA "../assets/icons/sync_horizontal.svg"
+IDR_SVG_SHOW_ALL_CHARS RCDATA "../assets/icons/show_all_chars.svg"
+IDR_SVG_INDENT_GUIDE RCDATA "../assets/icons/indent_guide.svg"
+IDR_SVG_DOC_MAP RCDATA "../assets/icons/doc_map.svg"
+IDR_SVG_MACRO_RECORD RCDATA "../assets/icons/macro_record.svg"
+IDR_SVG_MACRO_STOP RCDATA "../assets/icons/macro_stop.svg"
+IDR_SVG_MACRO_PLAY RCDATA "../assets/icons/macro_play.svg"
+IDR_SVG_MACRO_RUN_MULTI RCDATA "../assets/icons/macro_run_multi.svg"
+IDR_SVG_MACRO_SAVE RCDATA "../assets/icons/macro_save.svg"

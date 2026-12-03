@@ -5,9 +5,11 @@
 #include "notedit/hex.hpp"
 #include "notedit/highlight.hpp"
 #include "notedit/preview.hpp"
+#include "notedit/recovery.hpp"
 #include "notedit/search.hpp"
 #include "notedit/settings.hpp"
 #include "notedit/textops.hpp"
+#include "notedit/version.hpp"
 #include "notedit/workspace.hpp"
 
 #ifdef _WIN32
@@ -37,7 +39,7 @@
 namespace {
 
 void print_usage() {
-    std::cout << "NotEdit C++20 (v0.8.0) — 現代 C++20 原生視窗版\n"
+    std::cout << "NotEdit C++20 (v" NOTEDIT_VERSION_STR ") — 現代 C++20 原生視窗版\n"
               << "用法：\n"
               << "  notedit [檔案...]                   啟動原生 Windows GUI（Linux 則啟用 TUI）\n"
               << "  notedit --version                   顯示版本資訊\n"
@@ -165,7 +167,7 @@ int run_app(const std::vector<std::string>& args) {
         return 0;
     }
     if (!args.empty() && (args[0] == "--version" || args[0] == "-v")) {
-        std::cout << "NotEdit C++20 v0.8.0\n";
+        std::cout << "NotEdit C++20 v" NOTEDIT_VERSION_STR "\n";
         return 0;
     }
     if (!args.empty() && args[0] == "--smoke-test") {
@@ -282,7 +284,12 @@ int run_app(const std::vector<std::string>& args) {
             files.emplace_back(a);
         }
     }
-    if (!new_instance && notedit::win32::try_forward_to_existing_instance(files)) {
+    // Preferences > 其他 > 單一實例 (Settings::single_instance, default on).
+    const bool single_instance =
+        notedit::Settings::load(notedit::recovery::default_config_dir() / "settings.json")
+            .single_instance;
+    if (!new_instance && single_instance &&
+        notedit::win32::try_forward_to_existing_instance(files)) {
         return 0;
     }
     return notedit::win32::run_gui(files);

@@ -1,0 +1,13 @@
+/* Generated from cmake/version.hpp.in by CMake: edit project(VERSION) in CMakeLists.txt. */
+/* Plain preprocessor only: included by C++ sources and by src/win32_resources.rc. */
+#ifndef NOTEDIT_VERSION_HPP
+#define NOTEDIT_VERSION_HPP
+
+#define NOTEDIT_VERSION_MAJOR @PROJECT_VERSION_MAJOR@
+#define NOTEDIT_VERSION_MINOR @PROJECT_VERSION_MINOR@
+#define NOTEDIT_VERSION_PATCH @PROJECT_VERSION_PATCH@
+#define NOTEDIT_VERSION_STR "@PROJECT_VERSION@"
+#define NOTEDIT_VERSION_STR4 "@PROJECT_VERSION@.0"
+#define NOTEDIT_VERSION_WSTR L"@PROJECT_VERSION@"
+
+#endif
