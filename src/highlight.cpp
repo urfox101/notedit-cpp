@@ -72,12 +72,12 @@ std::vector<LanguageInfo> build_languages() {
                   "-}"));
     v.push_back(L("html", "HTML", "Hyper Text Markup Language file",
                   {"html", "htm", "xhtml", "shtml", "hta"}, {}, "", "<!--", "-->"));
-    v.push_back(L("ini", "INI", "MS ini file", {"ini", "inf", "cfg", "conf", "url", "lnk"},
+    v.push_back(L("ini", "INI", "MS ini file", {"ini", "inf", "cfg", "conf", "url"},
                   {".editorconfig", ".gitconfig", "desktop.ini"}, ";", "", ""));
     v.push_back(L("inno", "Inno Setup", "Inno Setup script", {"iss"}, {}, ";", "{", "}"));
     v.push_back(L("java", "Java", "Java source file", {"java"}, {}, "//", "/*", "*/"));
     v.push_back(L("javascript", "JavaScript", "JavaScript file",
-                  {"js", "mjs", "cjs", "jsx", "jsm", "jsx"}, {}, "//", "/*", "*/"));
+                  {"js", "mjs", "cjs", "jsx", "jsm"}, {}, "//", "/*", "*/"));
     v.push_back(L("json", "JSON", "JSON file",
                   {"json", "jsonc", "json5", "geojson", "webmanifest", "har"}, {".babelrc"}, "", "",
                   ""));
@@ -134,8 +134,8 @@ std::vector<LanguageInfo> build_languages() {
                   "'", "", ""));
     v.push_back(L("xml", "XML", "eXtensible Markup Language file",
                   {"xml", "xsl", "xslt", "xsd", "svg", "xaml", "csproj", "vbproj", "vcxproj",
-                   "props", "targets", "resx", "config", "plist", "wsdl", "rss", "atom", "ui",
-                   "manifest", "rc2", "nuspec", "sln.xml"},
+                   "props", "targets", "resx", "config", "plist", "wsdl", "rss", "atom",
+                   "manifest", "nuspec"},
                   {}, "", "<!--", "-->"));
     v.push_back(L("yaml", "YAML", "YAML Ain't Markup Language", {"yml", "yaml"},
                   {".clang-format", ".clang-tidy"}, "#", "", ""));
