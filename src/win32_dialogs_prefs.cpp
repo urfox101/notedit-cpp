@@ -294,7 +294,39 @@ private:
     // ----- change handling ---------------------------------------------------
     void commit() {
         changed_ = true;
-        if (host_.on_apply) host_.on_apply(m_);
+        if (host_.on_apply) {
+            host_.on_apply(m_);
+            sync_from_model();  // the host may adjust fields (e.g. theme on a light/dark toggle)
+        }
+    }
+
+    void select_combo(int id, const std::wstring& value) {
+        const LRESULT i = ::SendMessageW(item(id), CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
+                                         reinterpret_cast<LPARAM>(value.c_str()));
+        if (i != CB_ERR) ::SendMessageW(item(id), CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+    }
+
+    // Refresh controls from the model without re-triggering on_apply. Number edits are
+    // left alone (the user may be typing in one).
+    void sync_from_model() {
+        const bool was_loading = loading_;
+        loading_ = true;
+        for (const auto& b : bools_)
+            if (checked(b.id) != m_.*(b.field)) set_checked(b.id, m_.*(b.field));
+        for (int i = 0; i < 3; ++i) set_checked(IDC_EOL0 + i, static_cast<int>(m_.new_doc_eol) == i);
+        for (int i = 0; i < 5; ++i) set_checked(IDC_ENC0 + i, static_cast<int>(m_.new_doc_encoding) == i);
+        for (int i = 0; i < 3; ++i) set_checked(IDC_IND0 + i, static_cast<int>(m_.auto_indent) == i);
+        select_combo(IDC_THEME, m_.theme);
+        if (!m_.new_doc_language.empty()) select_combo(IDC_LANG, m_.new_doc_language);
+        update_font_label();
+        update_enabled();
+        if (m_.dark_mode != dark()) retheme(m_.dark_mode);
+        loading_ = was_loading;
+    }
+
+    void retheme(bool d) {
+        set_dark_flag(d);
+        apply_theme();
     }
 
     template <typename T>
@@ -345,17 +377,9 @@ private:
         }
         for (const auto& b : bools_) {
             if (b.id == id && code == BN_CLICKED) {
-                const bool v = checked(id);
-                const bool was_dark = m_.dark_mode;
-                set_field(b.field, v);
+                set_field(b.field, checked(id));
                 update_enabled();
-                if (b.field == &M::dark_mode && was_dark != m_.dark_mode) {
-                    set_dark_flag(m_.dark_mode);
-                    apply_theme();
-                    // make DWM repaint the caption in the new colour
-                    ::SendMessageW(hwnd_, WM_NCACTIVATE, FALSE, 0);
-                    ::SendMessageW(hwnd_, WM_NCACTIVATE, TRUE, 0);
-                }
+                if (m_.dark_mode != dark()) retheme(m_.dark_mode);
                 return true;
             }
         }
