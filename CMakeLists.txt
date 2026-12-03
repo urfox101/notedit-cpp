@@ -31,25 +31,10 @@ elseif(NOTEDIT_ENABLE_TSAN)
         -fsanitize=thread)
 endif()
 
-add_library(notedit_core STATIC
-    src/utf8.cpp
-    src/buffer.cpp
-    src/bookmarks.cpp
-    src/textops.cpp
-    src/fmt.cpp
-    src/search.cpp
-    src/hex.cpp
-    src/file_io.cpp
-    src/workspace.cpp
-    src/highlight.cpp
-    src/preview.cpp
-    src/settings.cpp
-    src/recovery.cpp
-    src/zhconv.cpp
-    src/spell.cpp
-    src/svg_parser.cpp
-    src/icon_pack.cpp
-)
+# Core sources: every src/*.cpp except the entry point and the Win32-only win32_*.cpp files.
+file(GLOB NOTEDIT_CORE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
+list(FILTER NOTEDIT_CORE_SOURCES EXCLUDE REGEX "/(main|win32_[A-Za-z0-9_]+)\\.cpp$")
+add_library(notedit_core STATIC ${NOTEDIT_CORE_SOURCES})
 
 target_include_directories(notedit_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
@@ -67,12 +52,11 @@ endif()
 
 if(WIN32)
     enable_language(RC)
+    # GUI sources: every src/win32_*.cpp (add new GUI modules as src/win32_<name>.cpp).
+    file(GLOB NOTEDIT_WIN32_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/win32_*.cpp")
     add_executable(notedit WIN32
         src/main.cpp
-        src/win32_gui.cpp
-        src/win32_shell.cpp
-        src/win32_ai.cpp
-        src/win32_svg_icons.cpp
+        ${NOTEDIT_WIN32_SOURCES}
         src/win32_resources.rc
     )
     target_compile_definitions(notedit PRIVATE UNICODE _UNICODE)
@@ -138,10 +122,9 @@ if(NOTEDIT_BUILD_TESTS)
         FetchContent_MakeAvailable(googletest)
     endif()
 
-    add_executable(notedit_tests
-        tests/unit/notedit_core_test.cpp
-        tests/unit/notedit_svg_test.cpp
-    )
+    # Test sources: every tests/unit/*.cpp.
+    file(GLOB NOTEDIT_TEST_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/tests/unit/*.cpp")
+    add_executable(notedit_tests ${NOTEDIT_TEST_SOURCES})
     if(WIN32)
         target_sources(notedit_tests PRIVATE src/win32_svg_icons.cpp)
         target_compile_definitions(notedit_tests PRIVATE UNICODE _UNICODE)
