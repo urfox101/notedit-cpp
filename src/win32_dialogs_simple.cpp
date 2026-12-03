@@ -840,7 +840,7 @@ std::optional<std::wstring> show_input_box(HWND owner, const InputBoxOptions& op
 std::optional<ColumnEditorResult> show_column_editor(HWND owner, const ColumnEditorResult& initial, bool dark) {
     ensure_common_controls();
     ColumnEditor d(initial, dark);
-    if (d.run_modal(owner, L"行編輯器") != IDOK) return std::nullopt;
+    if (d.run_modal(owner, L"直行編輯器") != IDOK) return std::nullopt;
     return d.result;
 }
 
