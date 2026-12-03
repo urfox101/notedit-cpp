@@ -64,6 +64,26 @@ struct Settings {
     // Word completion (Preferences > 自動完成).
     bool autocomplete{false};
     int autocomplete_from_char{3};
+    // Preferences (pass 2c); all JSON keys optional.
+    int caret_blink_ms{500};          ///< 0 = caret does not blink
+    int new_doc_eol{0};               ///< 0 Windows, 1 Unix, 2 Mac
+    int new_doc_encoding{0};          ///< 0 UTF-8, 1 UTF-8 BOM, 2 UTF-16 LE, 3 UTF-16 BE, 4 ANSI
+    std::string new_doc_language{};   ///< language id; empty = plain
+    bool show_statusbar{true};
+    bool tab_close_button{true};
+    bool tab_double_click_close{false};
+    bool remember_session{true};
+    int backup_interval_seconds{7};   ///< crash-recovery snapshot period; 0 = off
+    bool auto_detect_file_status{true};
+    bool single_instance{true};       ///< forward files to a running instance
+    std::string font_name{"Consolas"};
+    int recent_files_max{10};
+    bool auto_close_paren{false};
+    bool auto_close_bracket{false};
+    bool auto_close_brace{false};
+    bool auto_close_dquote{false};
+    bool auto_close_squote{false};
+    int line_spacing_px{-1};          ///< extra row pixels from Preferences; -1 = unset
 
     /// Serializes settings to formatted JSON.
     std::string to_json() const;

@@ -5,6 +5,7 @@
 #include "notedit/hex.hpp"
 #include "notedit/highlight.hpp"
 #include "notedit/preview.hpp"
+#include "notedit/recovery.hpp"
 #include "notedit/search.hpp"
 #include "notedit/settings.hpp"
 #include "notedit/textops.hpp"
@@ -282,7 +283,12 @@ int run_app(const std::vector<std::string>& args) {
             files.emplace_back(a);
         }
     }
-    if (!new_instance && notedit::win32::try_forward_to_existing_instance(files)) {
+    // Preferences > 其他 > 單一實例 (Settings::single_instance, default on).
+    const bool single_instance =
+        notedit::Settings::load(notedit::recovery::default_config_dir() / "settings.json")
+            .single_instance;
+    if (!new_instance && single_instance &&
+        notedit::win32::try_forward_to_existing_instance(files)) {
         return 0;
     }
     return notedit::win32::run_gui(files);
