@@ -1140,6 +1140,8 @@ std::optional<std::filesystem::path> browse_folder_dialog(HWND owner) {
     return state.result;
 }
 
+constexpr std::size_t kFifMaxFileBytes = 64ULL * 1024ULL * 1024ULL;
+
 struct FifParams {
     std::string needle{};
     std::string replacement{};
@@ -1148,6 +1150,7 @@ struct FifParams {
     bool use_regex{false};
     bool do_replace{false};
     bool recursive{true};
+    bool include_hidden{false};
     search::SearchOptions options{};  // match case / whole word / mode from the Find dialog
 };
 
@@ -3798,12 +3801,14 @@ class MainWindow {
             const auto q = search::compile(arg->params.needle, arg->params.options);
             if (arg->params.do_replace) {
                 res.is_replace = true;
-                res.report = search::replace_in_files(arg->params.root, q, arg->params.replacement,
-                                                      arg->params.use_regex,
-                                                      arg->params.glob_filter, arg->params.recursive);
+                res.report = search::replace_in_files(
+                    arg->params.root, q, arg->params.replacement, arg->params.use_regex,
+                    arg->params.glob_filter, arg->params.recursive, kFifMaxFileBytes,
+                    arg->params.include_hidden);
             } else {
                 res.hits = search::find_in_files(arg->params.root, q, arg->params.glob_filter,
-                                                 arg->params.recursive);
+                                                 arg->params.recursive, kFifMaxFileBytes,
+                                                 arg->params.include_hidden);
             }
         } catch (const std::exception& e) {
             res.error = e.what();
@@ -4436,6 +4441,7 @@ class MainWindow {
                 p.use_regex = opts.use_regex;
                 p.do_replace = replace;
                 p.recursive = r.recursive;
+                p.include_hidden = r.include_hidden;
                 p.options = opts;
                 start_fif_async(p);
                 report_find(replace ? L"在檔案中取代：執行中…" : L"在檔案中尋找：搜尋中…",

@@ -118,14 +118,18 @@ std::string replace_all(const CompiledQuery& query, std::string_view text,
 bool matches_glob_filter(std::string_view filename, std::string_view filter);
 
 /// Searches files under `root` skipping `.git`, `target`, `node_modules`, and binary files.
+/// Hidden folders (dot-prefixed or with the Windows hidden attribute) are skipped unless
+/// `include_hidden` (also for replace_in_files).
 std::vector<FileHit> find_in_files(const std::filesystem::path& root, const CompiledQuery& query,
                                    std::string_view glob_filter = "", bool recursive = true,
-                                   std::size_t max_file_bytes = 64ULL * 1024ULL * 1024ULL);
+                                   std::size_t max_file_bytes = 64ULL * 1024ULL * 1024ULL,
+                                   bool include_hidden = false);
 
 /// Replaces matches across files under `root`, creating `.bak` backups before atomic writes.
 ReplaceInFilesReport replace_in_files(const std::filesystem::path& root, const CompiledQuery& query,
                                       std::string_view replacement, bool expand_groups,
                                       std::string_view glob_filter = "", bool recursive = true,
-                                      std::size_t max_file_bytes = 64ULL * 1024ULL * 1024ULL);
+                                      std::size_t max_file_bytes = 64ULL * 1024ULL * 1024ULL,
+                                      bool include_hidden = false);
 
 } // namespace notedit::search
