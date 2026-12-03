@@ -340,6 +340,7 @@ enum Cmd : UINT {
     kCmdEditShowHiddenLines = 6700,
     kCmdViewToggleFold,
     kCmdChevron,
+    kCmdMacroToggle,  // Ctrl+Shift+R: start or stop recording (not in a menu, never greyed)
 };
 
 constexpr std::size_t kMaxRecentFiles = 20;
@@ -2659,7 +2660,7 @@ class MainWindow {
             {FALT | FVIRTKEY, VK_F7, kCmdToolsDiffNext},
             {FALT | FSHIFT | FVIRTKEY, VK_F7, kCmdToolsDiffPrev},
             {FCONTROL | FSHIFT | FVIRTKEY, 'A', kCmdToolsAiAssistant},
-            {FCONTROL | FSHIFT | FVIRTKEY, 'R', kCmdMacroRecord},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'R', kCmdMacroToggle},
             {FCONTROL | FSHIFT | FVIRTKEY, 'P', kCmdMacroPlay},
             {FVIRTKEY, VK_F5, kCmdRunRun},
             {FCONTROL | FVIRTKEY, VK_TAB, kCmdNextDoc},
@@ -6442,6 +6443,11 @@ class MainWindow {
             return true;
         case kCmdMacroStop:
             macro_recording_ = false;
+            invalidate_toolbar();
+            update_status_bar();
+            return true;
+        case kCmdMacroToggle:
+            handle_command(macro_recording_ ? kCmdMacroStop : kCmdMacroRecord);
             return true;
         case kCmdMacroPlay:
             play_macro(std::vector<std::string>(macro_current_));
