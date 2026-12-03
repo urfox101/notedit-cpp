@@ -327,7 +327,7 @@ enum Cmd : UINT {
     kCmdResClear,
     kCmdResOpen,
 
-    kCmdLangBase = 6000,      // + index into kLanguageTable
+    kCmdLangBase = 6000,      // + index into highlight::languages()
     kCmdRecentBase = 6100,    // + index into settings_.recent_files
     kCmdWinDocBase = 6200,    // + tab index (window menu document list)
     kCmdMacroBase = 6500,     // + index into settings_.macros
@@ -373,22 +373,18 @@ constexpr std::size_t kMaxRecentFiles = 20;
 constexpr std::size_t kMaxWindowMenuDocs = 300;
 constexpr std::size_t kMaxMacros = 50;
 
-struct LanguageEntry {
-    const char* key;
-    const wchar_t* label;
-};
+/// Language-menu commands map to `highlight::languages()` indices (kCmdLangBase + i).
+std::string detect_language_for(const std::filesystem::path& p, std::string_view text) {
+    std::string id = highlight::detect_language(p.filename().string());
+    if (id == "plain") {
+        id = highlight::detect_language_from_content(text.substr(0, std::min<std::size_t>(text.size(), 512)));
+    }
+    return id;
+}
 
-/// Languages the highlighter understands; pass 2 can swap in a larger registry.
-constexpr LanguageEntry kLanguageTable[] = {
-    {"plain", L"純文字"},       {"c", L"C"},
-    {"cpp", L"C++"},            {"javascript", L"JavaScript"},
-    {"json", L"JSON"},          {"markdown", L"Markdown"},
-    {"powershell", L"PowerShell"}, {"python", L"Python"},
-    {"rust", L"Rust"},          {"shell", L"Shell"},
-    {"sql", L"SQL"},            {"toml", L"TOML"},
-    {"typescript", L"TypeScript"}, {"xml", L"XML / HTML"},
-    {"yaml", L"YAML"},
-};
+std::size_t language_command_count() {
+    return std::min<std::size_t>(highlight::languages().size(), 100);
+}
 
 struct ToolbarItem {
     bool is_separator{false};
@@ -1704,7 +1700,7 @@ class MainWindow {
                     DocumentTab tab;
                     if (!sn.original_path.empty()) {
                         tab.path = std::filesystem::path(sn.original_path);
-                        tab.language = highlight::detect_language(tab.path.filename().string());
+                        tab.language = detect_language_for(tab.path, sn.content);
                     }
                     tab.buffer.set_text(sn.content);
                     tabs_.push_back(std::move(tab));
@@ -2204,12 +2200,7 @@ class MainWindow {
 
         // 語言(L)
         lang_menu_ = menu_sub(bar, L"語言(&L)");
-        for (std::size_t i = 0; i < std::size(kLanguageTable); ++i) {
-            menu_add(lang_menu_, kCmdLangBase + static_cast<UINT>(i), kLanguageTable[i].label);
-            if (i == 0) {
-                menu_sep(lang_menu_);
-            }
-        }
+        fill_language_menu(lang_menu_);
 
         // 設定(T)
         HMENU t = menu_sub(bar, L"設定(&T)");
@@ -2537,8 +2528,8 @@ class MainWindow {
         const DocumentTab& tab = tabs_[tab_index_for_pane(active_pane_)];
         const auto radio = [](bool on) { return on ? 2 : 0; };
         const auto check = [](bool on) { return on ? 1 : 0; };
-        if (id >= kCmdLangBase && id < kCmdLangBase + std::size(kLanguageTable)) {
-            return radio(tab.language == kLanguageTable[id - kCmdLangBase].key);
+        if (id >= kCmdLangBase && id < kCmdLangBase + language_command_count()) {
+            return radio(tab.language == highlight::languages()[id - kCmdLangBase].id);
         }
         if (id >= kCmdWinDocBase && id < kCmdWinDocBase + kMaxWindowMenuDocs) {
             return radio(id - kCmdWinDocBase == tab_index_for_pane(active_pane_));
@@ -2891,6 +2882,10 @@ class MainWindow {
     static std::wstring document_type_description(std::string_view lang) {
         if (lang == "plain") {
             return L"一般文字檔";
+        }
+        if (const auto* info = highlight::find_language(lang);
+            info != nullptr && !info->description.empty()) {
+            return to_wide(std::string(info->description));
         }
         if (lang == "markdown") {
             return L"Markdown 檔案";
@@ -3574,7 +3569,7 @@ class MainWindow {
             add_recent(path);
             tab.encoding = loaded.encoding;
             tab.eol = loaded.eol;
-            tab.language = highlight::detect_language(path.filename().string());
+            tab.language = detect_language_for(path, loaded.text);
             if (loaded.is_binary) {
                 tab.hex_mode = true;
                 tab.hex_buf = HexBuf::map_file(path);
@@ -3600,14 +3595,42 @@ class MainWindow {
         }
     }
 
+    /// "所有類型 (*.*)" then one entry per registry language with extensions.
+    static std::wstring language_file_filter() {
+        std::wstring f = L"所有類型 (*.*)";
+        f.push_back(L'\0');
+        f += L"*.*";
+        f.push_back(L'\0');
+        for (const auto& li : highlight::languages()) {
+            if (li.extensions.empty() && li.file_names.empty()) {
+                continue;
+            }
+            std::wstring pats;
+            for (const auto e : li.extensions) {
+                pats += (pats.empty() ? L"*." : L";*.") + to_wide(std::string(e));
+            }
+            for (const auto n : li.file_names) {
+                pats += (pats.empty() ? L"" : L";") + to_wide(std::string(n));
+            }
+            const std::wstring name = li.id == "plain"
+                                          ? std::wstring(L"純文字 (Normal text)")
+                                          : to_wide(std::string(li.display_name));
+            f += name + L" (" + pats + L")";
+            f.push_back(L'\0');
+            f += pats;
+            f.push_back(L'\0');
+        }
+        f.push_back(L'\0');
+        return f;
+    }
+
     void cmd_file_open() {
         wchar_t file_buf[4096]{};
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = hwnd_;
-        ofn.lpstrFilter = L"所有檔案 "
-                          L"(*.*)\0*.*\0文字與程式碼\0*.txt;*.md;*.ps1;*.cpp;*.hpp;*.c;*.h;*.rs;*."
-                          L"py;*.json;*.xml\0";
+        const std::wstring filter = language_file_filter();
+        ofn.lpstrFilter = filter.c_str();
         ofn.lpstrFile = file_buf;
         ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -3648,7 +3671,7 @@ class MainWindow {
                 tab.buffer.mark_saved();
             }
             tab.path = target;
-            tab.language = highlight::detect_language(target.filename().string());
+            tab.language = detect_language_for(target, tab.buffer.text());
             sync_tabs_ui();
         } catch (const std::exception& e) {
             ::MessageBoxW(hwnd_, to_wide(e.what()).c_str(), L"儲存失敗", MB_ICONERROR | MB_OK);
@@ -4149,7 +4172,7 @@ class MainWindow {
             const bool renamed = tab.path != target;
             tab.path = target;
             if (renamed) {
-                tab.language = highlight::detect_language(target.filename().string());
+                tab.language = detect_language_for(target, tab.buffer.text());
             }
             tab.disk_time = query_disk_time(target);
             add_recent(target);
@@ -4363,7 +4386,7 @@ class MainWindow {
             return;
         }
         tab.path = target;
-        tab.language = highlight::detect_language(target.filename().string());
+        tab.language = detect_language_for(target, tab.buffer.text());
         tab.disk_time = query_disk_time(target);
         add_recent(target);
         sync_tabs_ui();
@@ -5742,11 +5765,42 @@ class MainWindow {
         return m;
     }
 
+    /// Notepad++ layout: 純文字 (Normal text) first, then one submenu per initial letter;
+    /// a letter with a single language lists it directly.
+    void fill_language_menu(HMENU m) {
+        const auto& langs = highlight::languages();
+        const std::size_t n = language_command_count();
+        std::map<wchar_t, std::vector<std::size_t>> groups;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (langs[i].id == "plain") {
+                menu_add(m, kCmdLangBase + static_cast<UINT>(i), L"純文字 (Normal text)");
+                continue;
+            }
+            const std::wstring name = to_wide(std::string(langs[i].display_name));
+            wchar_t k = name.empty() ? L'#' : static_cast<wchar_t>(::towupper(name[0]));
+            if (k < L'A' || k > L'Z') {
+                k = L'#';
+            }
+            groups[k].push_back(i);
+        }
+        menu_sep(m);
+        for (const auto& [letter, items] : groups) {
+            HMENU target = m;
+            if (items.size() > 1) {
+                target = ::CreatePopupMenu();
+                ::AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(target),
+                              std::wstring(1, letter).c_str());
+            }
+            for (const std::size_t i : items) {
+                menu_add(target, kCmdLangBase + static_cast<UINT>(i),
+                         to_wide(std::string(langs[i].display_name)).c_str());
+            }
+        }
+    }
+
     HMENU build_language_popup() {
         HMENU m = ::CreatePopupMenu();
-        for (std::size_t i = 0; i < std::size(kLanguageTable); ++i) {
-            menu_add(m, kCmdLangBase + static_cast<UINT>(i), kLanguageTable[i].label);
-        }
+        fill_language_menu(m);
         return m;
     }
 
@@ -6660,8 +6714,8 @@ class MainWindow {
     bool handle_frame_command(UINT id) {
         auto& tab = active_tab();
         const std::size_t cur = active_index();
-        if (id >= kCmdLangBase && id < kCmdLangBase + std::size(kLanguageTable)) {
-            tab.language = kLanguageTable[id - kCmdLangBase].key;
+        if (id >= kCmdLangBase && id < kCmdLangBase + language_command_count()) {
+            tab.language = std::string(highlight::languages()[id - kCmdLangBase].id);
             sync_tabs_ui();
             return true;
         }
