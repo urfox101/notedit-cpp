@@ -5552,6 +5552,7 @@ class MainWindow {
                                                                     ? t.buffer.line_count() - 1
                                                                     : 0);
                 e.modified = t.is_dirty();
+                e.is_active = (i == tab_index_for_pane(active_pane_));
                 v.push_back(std::move(e));
             }
             return v;
