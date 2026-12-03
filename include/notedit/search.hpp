@@ -15,6 +15,11 @@ struct SearchOptions {
     bool match_case{false};
     bool whole_word{false};
     bool use_regex{false};
+    /// Notepad++ "Extended" mode: the needle may contain \n \r \t \0 \ \xHH \uHHHH \oOOO \dDDD
+    /// \bBBBBBBBB (see unescape_extended). Ignored when `use_regex` is set.
+    bool extended{false};
+    /// Regex mode only: `.` also matches line breaks ("dot matches newline").
+    bool dot_matches_newline{false};
 };
 
 struct MatchSpan {
@@ -27,6 +32,18 @@ struct MatchSpan {
 struct CompiledQuery {
     std::regex regex{};
     std::string pattern{};
+    /// Variant of `regex` whose `.` consumes one whole UTF-8 character instead of one byte; used
+    /// automatically for text that contains non-ASCII bytes. Only built for regex patterns that
+    /// contain a `.` outside character classes.
+    std::regex utf8_regex{};
+    bool has_utf8_regex{false};
+};
+
+/// Result of a counted replacement.
+struct ReplaceResult {
+    std::string text{};          ///< the whole resulting text
+    std::size_t replacements{0}; ///< number of matches replaced
+    std::size_t range_end{0};    ///< byte offset where the replaced range now ends
 };
 
 struct FileHit {
@@ -45,11 +62,49 @@ struct ReplaceInFilesReport {
 };
 
 /// Compiles a search query. Throws std::runtime_error on empty needle or invalid regex.
+/// Regex semantics: ECMAScript, `^` / `$` match at every line start / end, and `.` does not
+/// match line breaks unless `dot_matches_newline`. All offsets in this header are BYTE offsets
+/// into UTF-8 text; matches never start or end inside a multi-byte character (so zero-length
+/// matches such as `a*` are only reported on character boundaries).
 CompiledQuery compile(std::string_view needle, const SearchOptions& options);
 
-/// Finds next (forward) or previous (backward) match with wrap-around.
+/// Notepad++ "Extended" escapes: \n \r \t \0 \ \xHH \uHHHH \oOOO (octal) \dDDD (decimal)
+/// \bBBBBBBBB (binary). \x, \o, \d and \b produce one character of that value (values >= 0x80 are
+/// emitted as the Unicode character U+0080..U+00FF, so the result stays valid UTF-8). Malformed
+/// or unknown escapes (too few digits, value out of range, lone surrogate, "\q", a trailing
+/// backslash) are kept literally. Also usable on a replacement string.
+std::string unescape_extended(std::string_view text);
+
+/// Finds next (forward) or previous (backward) match, wrapping around the ends of `text` unless
+/// `wrap` is false. Forward search starts at `from_end`, backward search looks for a match that
+/// starts before `from_start`; a zero-length match at `from_end` is skipped so repeated calls
+/// advance.
 std::optional<MatchSpan> find_next(const CompiledQuery& query, std::string_view text,
-                                   std::size_t from_start, std::size_t from_end, bool forward);
+                                   std::size_t from_start, std::size_t from_end, bool forward,
+                                   bool wrap = true);
+
+/// Returns every match in order (zero-length matches included, each position at most once).
+/// `max_matches` 0 means unlimited.
+std::vector<MatchSpan> find_all(const CompiledQuery& query, std::string_view text,
+                                std::size_t max_matches = 0);
+
+/// Sorted, distinct 0-based indices of the lines that contain (any part of) a match, for
+/// "Mark > Bookmark line". A match spanning several lines marks all of them. A text ending in
+/// '\n' has a final empty line that can match `^` / `$`.
+std::vector<std::size_t> matching_lines(const CompiledQuery& query, std::string_view text);
+
+/// Counts matches that lie completely inside the byte range [begin, end) ("In selection").
+std::size_t count_matches_in_range(const CompiledQuery& query, std::string_view text,
+                                   std::size_t begin, std::size_t end);
+
+/// Replaces every match inside the byte range [begin, end) and reports how many were replaced.
+ReplaceResult replace_all_in_range(const CompiledQuery& query, std::string_view text,
+                                   std::size_t begin, std::size_t end, std::string_view replacement,
+                                   bool expand_groups = true);
+
+/// Like replace_all but also reports the number of replacements.
+ReplaceResult replace_all_counted(const CompiledQuery& query, std::string_view text,
+                                  std::string_view replacement, bool expand_groups = true);
 
 /// Counts all matches in `text`.
 std::size_t count_matches(const CompiledQuery& query, std::string_view text);
