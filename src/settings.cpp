@@ -168,6 +168,17 @@ std::string Settings::to_json() const {
     write_string_array(oss, run_history);
     oss << ",\n  \"macros\": ";
     write_string_array(oss, macros);
+    oss << ",\n  \"find_history\": ";
+    write_string_array(oss, find_history);
+    oss << ",\n  \"replace_history\": ";
+    write_string_array(oss, replace_history);
+    oss << ",\n  \"filter_history\": ";
+    write_string_array(oss, filter_history);
+    oss << ",\n  \"directory_history\": ";
+    write_string_array(oss, directory_history);
+    oss << ",\n  \"find_options\": " << find_options;
+    oss << ",\n  \"autocomplete\": " << (autocomplete ? "true" : "false");
+    oss << ",\n  \"autocomplete_from_char\": " << autocomplete_from_char;
     oss << ",\n  \"recent_files\": ";
     write_string_array(oss, recent_files);
     oss << "\n}\n";
@@ -238,6 +249,13 @@ Settings Settings::from_json(std::string_view json_text) {
     extract_string_array(text, "recent_files", s.recent_files);
     extract_string_array(text, "run_history", s.run_history);
     extract_string_array(text, "macros", s.macros);
+    extract_string_array(text, "find_history", s.find_history);
+    extract_string_array(text, "replace_history", s.replace_history);
+    extract_string_array(text, "filter_history", s.filter_history);
+    extract_string_array(text, "directory_history", s.directory_history);
+    extract_int("find_options", s.find_options, -1, 1 << 20);
+    extract_bool("autocomplete", s.autocomplete);
+    extract_int("autocomplete_from_char", s.autocomplete_from_char, 1, 9);
     return s;
 }
 

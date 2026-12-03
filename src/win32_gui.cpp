@@ -11,6 +11,29 @@
 #include "notedit/hash.hpp"
 #include "notedit/hex.hpp"
 #include "notedit/lineops.hpp"
+#include "notedit/win32_dialogs.hpp"
+
+// ---------------------------------------------------------------------------------------
+// Dialog-module switches. The coordinator flips these to 1 once the implementations are
+// merged; with 0 the previous built-in behaviour is compiled instead.
+//   NOTEDIT_HAVE_DIALOGS_SIMPLE : show_goto, show_input_box, show_column_editor,
+//                                 show_run_dialog/expand_run_variables, show_run_macro_dialog,
+//                                 show_about, show_summary, show_shortcut_mapper
+//   NOTEDIT_HAVE_DIALOGS_PREFS  : show_preferences, show_windows_dialog
+//   NOTEDIT_HAVE_AUTOCOMPLETE   : notedit/autocomplete.hpp (word completion popup)
+// ---------------------------------------------------------------------------------------
+#ifndef NOTEDIT_HAVE_DIALOGS_SIMPLE
+#define NOTEDIT_HAVE_DIALOGS_SIMPLE 0
+#endif
+#ifndef NOTEDIT_HAVE_DIALOGS_PREFS
+#define NOTEDIT_HAVE_DIALOGS_PREFS 0
+#endif
+#ifndef NOTEDIT_HAVE_AUTOCOMPLETE
+#define NOTEDIT_HAVE_AUTOCOMPLETE 0
+#endif
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+#include "notedit/autocomplete.hpp"
+#endif
 #include "notedit/highlight.hpp"
 #include "notedit/preview.hpp"
 #include "notedit/recovery.hpp"
@@ -1011,7 +1034,7 @@ std::optional<std::filesystem::path> browse_folder_dialog(HWND owner) {
     return std::filesystem::path(path_buf);
 }
 
-std::optional<std::size_t> prompt_line_number(HWND parent, std::size_t max_line) {
+[[maybe_unused]] std::optional<std::size_t> prompt_line_number(HWND parent, std::size_t max_line) {
     struct DialogState {
         std::size_t max_line{1};
         std::optional<std::size_t> result{};
@@ -1124,142 +1147,10 @@ struct FifParams {
     std::string glob_filter{};
     bool use_regex{false};
     bool do_replace{false};
+    bool recursive{true};
+    search::SearchOptions options{};  // match case / whole word / mode from the Find dialog
 };
 
-std::optional<FifParams> prompt_fif_dialog(HWND parent, const std::filesystem::path& default_dir) {
-    struct DlgState {
-        std::optional<FifParams> result{};
-        HWND ed_needle{nullptr};
-        HWND ed_replace{nullptr};
-        HWND ed_dir{nullptr};
-        HWND ed_filter{nullptr};
-        HWND chk_regex{nullptr};
-    };
-    DlgState st;
-
-    WNDCLASSEXW wc{};
-    wc.cbSize = sizeof(wc);
-    wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
-        auto* s = reinterpret_cast<DlgState*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        if (msg == WM_NCCREATE) {
-            const auto* cs = reinterpret_cast<const CREATESTRUCTW*>(lp);
-            s = static_cast<DlgState*>(cs->lpCreateParams);
-            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(s));
-        }
-        if (s != nullptr) {
-            if (msg == WM_COMMAND) {
-                const WORD id = LOWORD(wp);
-                if (id == IDOK || id == 100) {
-                    wchar_t b1[256]{};
-                    wchar_t b2[256]{};
-                    wchar_t b3[1024]{};
-                    wchar_t b4[256]{};
-                    ::GetWindowTextW(s->ed_needle, b1, static_cast<int>(std::size(b1)));
-                    ::GetWindowTextW(s->ed_replace, b2, static_cast<int>(std::size(b2)));
-                    ::GetWindowTextW(s->ed_dir, b3, static_cast<int>(std::size(b3)));
-                    ::GetWindowTextW(s->ed_filter, b4, static_cast<int>(std::size(b4)));
-                    FifParams p;
-                    p.needle = to_utf8(b1);
-                    p.replacement = to_utf8(b2);
-                    p.root = std::filesystem::path(b3);
-                    p.glob_filter = to_utf8(b4);
-                    p.use_regex = (::SendMessageW(s->chk_regex, BM_GETCHECK, 0, 0) == BST_CHECKED);
-                    p.do_replace = (id == 100);
-                    if (!p.needle.empty() && !p.root.empty()) {
-                        s->result = std::move(p);
-                    }
-                    ::DestroyWindow(hwnd);
-                    return 0;
-                }
-                if (id == IDCANCEL) {
-                    ::DestroyWindow(hwnd);
-                    return 0;
-                }
-            } else if (msg == WM_CLOSE) {
-                ::DestroyWindow(hwnd);
-                return 0;
-            }
-        }
-        return ::DefWindowProcW(hwnd, msg, wp, lp);
-    };
-    wc.hInstance = ::GetModuleHandleW(nullptr);
-    wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
-    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
-    wc.lpszClassName = L"NotEditFifDlg";
-    ::RegisterClassExW(&wc);
-
-    RECT prc{};
-    ::GetWindowRect(parent, &prc);
-    constexpr int kW = 460;
-    constexpr int kH = 265;
-    const int x = prc.left + (prc.right - prc.left - kW) / 2;
-    const int y = prc.top + (prc.bottom - prc.top - kH) / 2;
-
-    HWND dlg = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"NotEditFifDlg",
-                                 L"在檔案中尋找／取代 (Ctrl+Shift+F)",
-                                 WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, kW, kH,
-                                 parent, nullptr, wc.hInstance, &st);
-    if (dlg == nullptr) {
-        return std::nullopt;
-    }
-
-    HFONT font = static_cast<HFONT>(::GetStockObject(DEFAULT_GUI_FONT));
-    auto mk_lbl = [&](const wchar_t* text, int row_y) {
-        HWND h = ::CreateWindowExW(0, L"STATIC", text, WS_CHILD | WS_VISIBLE, 14, row_y + 3, 86, 20,
-                                   dlg, nullptr, wc.hInstance, nullptr);
-        ::SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-    };
-    auto mk_edit = [&](const wchar_t* init, int row_y) {
-        HWND h = ::CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", init,
-                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL, 106, row_y,
-                                   330, 24, dlg, nullptr, wc.hInstance, nullptr);
-        ::SendMessageW(h, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-        return h;
-    };
-
-    mk_lbl(L"搜尋目標：", 16);
-    st.ed_needle = mk_edit(L"", 16);
-    mk_lbl(L"取代為：", 48);
-    st.ed_replace = mk_edit(L"", 48);
-    mk_lbl(L"資料夾：", 80);
-    st.ed_dir = mk_edit(default_dir.wstring().c_str(), 80);
-    mk_lbl(L"檔案篩選：", 112);
-    st.ed_filter = mk_edit(L"*.cpp;*.hpp;*.c;*.h;*.rs;*.py;*.ps1;*.md;*.txt", 112);
-
-    st.chk_regex = ::CreateWindowExW(0, L"BUTTON", L"規則運算式 (Regex)",
-                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX, 106, 146,
-                                     180, 22, dlg, nullptr, wc.hInstance, nullptr);
-    HWND btn_find = ::CreateWindowExW(
-        0, L"BUTTON", L"全部尋找", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON, 130, 184,
-        94, 28, dlg, reinterpret_cast<HMENU>(IDOK), wc.hInstance, nullptr);
-    HWND btn_rep = ::CreateWindowExW(
-        0, L"BUTTON", L"取代(.bak)", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 234, 184,
-        102, 28, dlg, reinterpret_cast<HMENU>(100), wc.hInstance, nullptr);
-    HWND btn_can = ::CreateWindowExW(
-        0, L"BUTTON", L"取消", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON, 346, 184, 90, 28,
-        dlg, reinterpret_cast<HMENU>(IDCANCEL), wc.hInstance, nullptr);
-    ::SendMessageW(st.chk_regex, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-    ::SendMessageW(btn_find, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-    ::SendMessageW(btn_rep, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-    ::SendMessageW(btn_can, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
-
-    ::EnableWindow(parent, FALSE);
-    ::SetFocus(st.ed_needle);
-
-    MSG msg{};
-    while (::IsWindow(dlg) != 0 && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
-        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
-            ::SendMessageW(dlg, WM_COMMAND, IDCANCEL, 0);
-            continue;
-        }
-        ::TranslateMessage(&msg);
-        ::DispatchMessageW(&msg);
-    }
-
-    ::EnableWindow(parent, TRUE);
-    ::SetForegroundWindow(parent);
-    return st.result;
-}
 
 struct AiDialogOutcome {
     enum class Action { None, ApplyCurrent, CreateNewTab };
@@ -1500,7 +1391,6 @@ class MainWindow {
         }
 
         dpi_ = query_window_dpi(hwnd_);
-        find_msg_id_ = ::RegisterWindowMessageW(FINDMSGSTRINGW);
 
         toolbar_hwnd_ = ::CreateWindowExW(
             0, L"NotEditToolbar", L"", WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, 0, 0, 0, 0,
@@ -1554,6 +1444,9 @@ class MainWindow {
             refresh_doc_map();
         });
         load_view_options_from_settings();
+        if (settings_.find_options >= 0) {
+            adopt_find_options(unpack_find_options(settings_.find_options));  // F3 before Ctrl+F
+        }
         {
             // Old settings without editor_theme: derive the family from dark_mode.
             int theme = std::clamp(settings_.editor_theme, 0, editor_theme_count() - 1);
@@ -1599,9 +1492,14 @@ class MainWindow {
         HACCEL accel = build_accelerators();
         MSG msg{};
         while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
-            if (find_dlg_ != nullptr && ::IsDialogMessageW(find_dlg_, &msg) != 0) {
+            if (find_dialog_created_ && find_dialog_.pre_translate(&msg)) {
                 continue;
             }
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+            if (ac_handle_key(msg)) {
+                continue;
+            }
+#endif
             // Incremental search bar keys: Enter = next (Shift+Enter = previous), Esc closes.
             if (inc_edit_ != nullptr && msg.hwnd == inc_edit_ && msg.message == WM_KEYDOWN) {
                 if (msg.wParam == VK_RETURN) {
@@ -1624,6 +1522,9 @@ class MainWindow {
             macro_observe(msg);
             ::TranslateMessage(&msg);
             ::DispatchMessageW(&msg);
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+            ac_after_message(msg);
+#endif
             if (msg.message == WM_KEYUP || msg.message == WM_LBUTTONUP ||
                 msg.message == WM_MOUSEWHEEL) {
                 refresh_frame_light();
@@ -2345,13 +2246,17 @@ class MainWindow {
     /// Commands that exist in the menu but are implemented by another module in pass 2.
     static bool is_pass2_stub(UINT id) noexcept {
         switch (id) {
+#if !NOTEDIT_HAVE_AUTOCOMPLETE
         case kCmdEditAutoComplete:
+#endif
+#if !NOTEDIT_HAVE_DIALOGS_SIMPLE
         case kCmdEditColumnEditor:
-        case kCmdSearchMark:
-        case kCmdViewSummary:
+        case kCmdSetShortcuts:
+#endif
+#if !NOTEDIT_HAVE_DIALOGS_PREFS
         case kCmdWinWindows:
         case kCmdSetPrefs:
-        case kCmdSetShortcuts:
+#endif
             return true;
         default:
             return false;
@@ -2706,6 +2611,9 @@ class MainWindow {
             {FCONTROL | FSHIFT | FVIRTKEY, 'U', kCmdEditUpper},
             {FCONTROL | FVIRTKEY, 'U', kCmdEditLower},
             {FCONTROL | FVIRTKEY, 'I', kCmdEditSplitLines},
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+        {FCONTROL | FVIRTKEY, VK_RETURN, kCmdEditAutoComplete},
+#endif
         {FCONTROL | FVIRTKEY, 'K', kCmdCommentSet},
         {FCONTROL | FSHIFT | FVIRTKEY, 'K', kCmdCommentRemove},
         {FCONTROL | FALT | FVIRTKEY, VK_RETURN, kCmdEditBlankAbove},
@@ -3824,15 +3732,15 @@ class MainWindow {
         FifAsyncResult res;
         res.needle = arg->params.needle;
         try {
-            const auto q = search::compile(
-                arg->params.needle, search::SearchOptions{false, false, arg->params.use_regex});
+            const auto q = search::compile(arg->params.needle, arg->params.options);
             if (arg->params.do_replace) {
                 res.is_replace = true;
-                res.report =
-                    search::replace_in_files(arg->params.root, q, arg->params.replacement,
-                                             arg->params.use_regex, arg->params.glob_filter);
+                res.report = search::replace_in_files(arg->params.root, q, arg->params.replacement,
+                                                      arg->params.use_regex,
+                                                      arg->params.glob_filter, arg->params.recursive);
             } else {
-                res.hits = search::find_in_files(arg->params.root, q, arg->params.glob_filter);
+                res.hits = search::find_in_files(arg->params.root, q, arg->params.glob_filter,
+                                                 arg->params.recursive);
             }
         } catch (const std::exception& e) {
             res.error = e.what();
@@ -3874,6 +3782,7 @@ class MainWindow {
         if (!res.error.empty()) {
             ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0,
                            reinterpret_cast<LPARAM>(to_wide("錯誤：" + res.error).c_str()));
+            report_find(to_wide("錯誤：" + res.error), dialogs::StatusKind::NotFound);
             return;
         }
         if (res.is_replace) {
@@ -3884,6 +3793,11 @@ class MainWindow {
                 std::to_wstring(res.report.total_replacements) + L" 處，已建立 .bak 備份）";
             ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0,
                            reinterpret_cast<LPARAM>(summary.c_str()));
+            report_find(L"在檔案中取代：已在 " + std::to_wstring(res.report.files_modified) +
+                            L" 個檔案中取代 " + std::to_wstring(res.report.total_replacements) +
+                            L" 個",
+                        res.report.total_replacements > 0 ? dialogs::StatusKind::Success
+                                                          : dialogs::StatusKind::NotFound);
             for (const auto& [orig, bak] : last_rif_backups_) {
                 const std::wstring line =
                     L"已修改：" + orig.wstring() + L"  (備份：" + bak.filename().wstring() + L")";
@@ -3897,6 +3811,8 @@ class MainWindow {
         if (fif_hits_.empty()) {
             ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0,
                            reinterpret_cast<LPARAM>(L"找不到任何符合項目。"));
+            report_find(L"在檔案中尋找：找不到 \"" + to_wide(res.needle) + L"\"",
+                        dialogs::StatusKind::NotFound);
             return;
         }
         fif_hit_tab_.assign(fif_hits_.size(), -1);
@@ -3916,6 +3832,9 @@ class MainWindow {
         add_row(L"搜尋 \"" + to_wide(res.needle) + L"\" (在 " + std::to_wstring(files) +
                     L" 個檔案中找到 " + std::to_wstring(fif_hits_.size()) + L" 個結果)",
                 0);
+        report_find(L"在檔案中尋找：在 " + std::to_wstring(files) + L" 個檔案中找到 " +
+                        std::to_wstring(fif_hits_.size()) + L" 個結果",
+                    dialogs::StatusKind::Success);
         for (std::size_t i = 0; i < fif_hits_.size(); ++i) {
             const auto& h = fif_hits_[i];
             if (i == 0 || h.path != fif_hits_[i - 1].path) {
@@ -4166,20 +4085,325 @@ class MainWindow {
         track_popup(m, screen_pt);
     }
 
-    void open_find_or_replace(bool is_replace) {
-        if (find_dlg_ != nullptr) {
-            ::DestroyWindow(find_dlg_);
-            find_dlg_ = nullptr;
+    // ================================================================ Find/Replace dialog host
+    static std::vector<std::wstring> to_wide_list(const std::vector<std::string>& v) {
+        std::vector<std::wstring> out;
+        for (const auto& s : v) {
+            out.push_back(to_wide(s));
         }
-        find_fr_ = FINDREPLACEW{};
-        find_fr_.lStructSize = sizeof(find_fr_);
-        find_fr_.hwndOwner = hwnd_;
-        find_fr_.lpstrFindWhat = find_buf_;
-        find_fr_.wFindWhatLen = static_cast<WORD>(std::size(find_buf_));
-        find_fr_.lpstrReplaceWith = replace_buf_;
-        find_fr_.wReplaceWithLen = static_cast<WORD>(std::size(replace_buf_));
-        find_fr_.Flags = FR_DOWN;
-        find_dlg_ = is_replace ? ::ReplaceTextW(&find_fr_) : ::FindTextW(&find_fr_);
+        return out;
+    }
+    static std::vector<std::string> to_utf8_list(const std::vector<std::wstring>& v) {
+        std::vector<std::string> out;
+        for (const auto& s : v) {
+            out.push_back(to_utf8(s));
+        }
+        return out;
+    }
+
+    // Settings::find_options bit layout (-1 = defaults).
+    static int pack_find_options(const dialogs::FindOptions& o) {
+        int b = 0;
+        b |= o.whole_word ? 1 : 0;
+        b |= o.match_case ? 2 : 0;
+        b |= o.wrap ? 4 : 0;
+        b |= static_cast<int>(o.mode) << 3;  // bits 3-4
+        b |= o.dot_matches_newline ? 32 : 0;
+        b |= o.in_selection ? 64 : 0;
+        b |= o.bookmark_line ? 128 : 0;
+        b |= o.purge_first ? 256 : 0;
+        b |= o.follow_current_doc ? 512 : 0;
+        b |= o.recursive ? 1024 : 0;
+        b |= o.include_hidden ? 2048 : 0;
+        b |= o.backward ? 4096 : 0;
+        return b;
+    }
+    static dialogs::FindOptions unpack_find_options(int b) {
+        dialogs::FindOptions o;
+        if (b < 0) {
+            return o;
+        }
+        o.whole_word = (b & 1) != 0;
+        o.match_case = (b & 2) != 0;
+        o.wrap = (b & 4) != 0;
+        o.mode = static_cast<dialogs::SearchMode>(std::clamp((b >> 3) & 3, 0, 2));
+        o.dot_matches_newline = (b & 32) != 0;
+        o.in_selection = (b & 64) != 0;
+        o.bookmark_line = (b & 128) != 0;
+        o.purge_first = (b & 256) != 0;
+        o.follow_current_doc = (b & 512) != 0;
+        o.recursive = (b & 1024) != 0;
+        o.include_hidden = (b & 2048) != 0;
+        o.backward = (b & 4096) != 0;
+        return o;
+    }
+
+    /// Frame search state from dialog options (also used when the dialog is closed).
+    void adopt_find_options(const dialogs::FindOptions& o) {
+        find_match_case_ = o.match_case;
+        find_whole_word_ = o.whole_word;
+        find_wrap_ = o.wrap;
+        use_regex_search_ = o.mode == dialogs::SearchMode::Regex;
+        search_extended_ = o.mode == dialogs::SearchMode::Extended;
+        search_dot_nl_ = o.dot_matches_newline;
+    }
+
+    void ensure_find_dialog() {
+        if (find_dialog_created_) {
+            return;
+        }
+        find_dialog_created_ = find_dialog_.create(hwnd_);
+        find_dialog_.set_callback([this](const dialogs::FindRequest& r) { on_find_request(r); });
+        find_dialog_.set_find_history(to_wide_list(settings_.find_history));
+        find_dialog_.set_replace_history(to_wide_list(settings_.replace_history));
+        find_dialog_.set_filter_history(to_wide_list(settings_.filter_history));
+        find_dialog_.set_directory_history(to_wide_list(settings_.directory_history));
+        find_dialog_.set_options(unpack_find_options(settings_.find_options));
+        if (!settings_.filter_history.empty()) {
+            find_dialog_.set_filters(to_wide(settings_.filter_history.front()));
+        }
+        find_dialog_.set_dark(chrome().is_dark);
+    }
+
+    /// Ctrl+F / Ctrl+H / Ctrl+Shift+F / 標記…: opens the tab pre-filled with the
+    /// selection (single line) or the word under the caret.
+    void open_find_dialog(dialogs::FindTab tab) {
+        ensure_find_dialog();
+        std::wstring initial;
+        if (!tabs_.empty() && !active_tab().hex_mode) {
+            const std::string s = selected_text_or_word(active_tab());
+            if (!s.empty() && s.find('\n') == std::string::npos && s.size() < 1024) {
+                initial = to_wide(s);
+            }
+        }
+        if (find_dialog_.options().follow_current_doc || find_dialog_.directory().empty()) {
+            std::filesystem::path dir = workspace_root_;
+            if (!tabs_.empty() && !active_tab().path.empty()) {
+                dir = active_tab().path.parent_path();
+            }
+            if (dir.empty()) {
+                dir = std::filesystem::current_path();
+            }
+            find_dialog_.set_directory(dir.wstring());
+        }
+        find_dialog_.show(tab, initial);
+    }
+
+    /// Reports a search outcome: in the dialog while it is open, else in the status bar.
+    void report_find(const std::wstring& text, dialogs::StatusKind kind) {
+        if (find_dialog_created_ && find_dialog_.is_visible()) {
+            find_dialog_.set_status(text, kind);
+        } else if (!text.empty()) {
+            status_message(text);
+        }
+        if (kind == dialogs::StatusKind::NotFound) {
+            ::MessageBeep(MB_ICONWARNING);
+        }
+    }
+
+    void persist_find_dialog_state() {
+        if (!find_dialog_created_) {
+            return;
+        }
+        settings_.find_history = to_utf8_list(find_dialog_.find_history());
+        settings_.replace_history = to_utf8_list(find_dialog_.replace_history());
+        settings_.filter_history = to_utf8_list(find_dialog_.filter_history());
+        settings_.directory_history = to_utf8_list(find_dialog_.directory_history());
+        settings_.find_options = pack_find_options(find_dialog_.options());
+    }
+
+    /// Copies the text of every mark (style 1, the one 標記全部 uses) to the clipboard.
+    std::size_t copy_marked_text() {
+        if (tabs_.empty()) {
+            return 0;
+        }
+        const auto& tab = active_tab();
+        auto& st = refresh_fold_cache(tab);
+        const std::string& text = tab.buffer.text();
+        std::string out;
+        std::size_t n = 0;
+        for (const auto& [a, b] : st.mark_ranges[0]) {
+            const std::size_t b0 = utf8::char_to_byte(text, a);
+            const std::size_t b1 = utf8::char_to_byte(text, b);
+            out += text.substr(b0, b1 - b0);
+            out += "\r\n";
+            ++n;
+        }
+        if (n > 0) {
+            set_clipboard_utf8(out);
+        }
+        return n;
+    }
+
+    std::size_t replace_all_open_documents(const std::string& needle, const std::string& rep,
+                                           const search::SearchOptions& opts) {
+        const auto q = search::compile(needle, opts);
+        const std::string rep_x = effective_replacement(rep, opts);
+        std::size_t total = 0;
+        for (auto& t : tabs_) {
+            if (t.hex_mode || t.read_only) {
+                continue;
+            }
+            const auto res = search::replace_all_counted(q, t.buffer.text(), rep_x, opts.use_regex);
+            if (res.replacements > 0) {
+                replace_whole_text(t, res.text);
+                total += res.replacements;
+            }
+        }
+        sync_tabs_ui();
+        return total;
+    }
+
+    void on_find_request(const dialogs::FindRequest& r) {
+        using dialogs::FindAction;
+        using dialogs::StatusKind;
+        find_dialog_used_ = true;
+        const std::wstring fw = r.find_what.substr(0, std::size(find_buf_) - 1);
+        std::wcsncpy(find_buf_, fw.c_str(), std::size(find_buf_) - 1);
+        find_buf_[fw.size()] = L'\0';
+        const std::wstring rw = r.replace_with.substr(0, std::size(replace_buf_) - 1);
+        std::wcsncpy(replace_buf_, rw.c_str(), std::size(replace_buf_) - 1);
+        replace_buf_[rw.size()] = L'\0';
+        dialogs::FindOptions o = find_dialog_.options();
+        o.match_case = r.match_case;
+        o.whole_word = r.whole_word;
+        o.wrap = r.wrap;
+        o.mode = r.mode;
+        o.dot_matches_newline = r.dot_matches_newline;
+        adopt_find_options(o);
+        persist_find_dialog_state();
+
+        const std::string needle = to_utf8(r.find_what);
+        const std::wstring quoted = L"\"" + r.find_what + L"\"";
+        if (needle.empty() && r.action != FindAction::ClearMarks &&
+            r.action != FindAction::CopyMarked) {
+            report_find(L"請輸入要尋找的文字", StatusKind::Info);
+            return;
+        }
+        if (tabs_.empty()) {
+            return;
+        }
+        const auto opts = current_search_options();
+        try {
+            switch (r.action) {
+            case FindAction::FindNext:
+                run_find_next(!r.backward);
+                return;
+            case FindAction::Count: {
+                std::size_t n = 0;
+                auto& tab = active_tab();
+                const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
+                if (r.in_selection && !s.is_empty() && !tab.hex_mode) {
+                    const auto q = search::compile(needle, opts);
+                    const std::string& text = tab.buffer.text();
+                    n = search::count_matches_in_range(q, text, utf8::char_to_byte(text, s.start()),
+                                                       utf8::char_to_byte(text, s.end()));
+                } else {
+                    n = count_in_document(needle, opts);
+                }
+                report_find(L"計數：" + std::to_wstring(n) + L" 個相符",
+                            n > 0 ? StatusKind::Success : StatusKind::NotFound);
+                return;
+            }
+            case FindAction::FindAllCurrent:
+            case FindAction::FindAllOpenDocs: {
+                const std::size_t n = find_all_in_documents(
+                    needle, opts, r.action == FindAction::FindAllOpenDocs);
+                report_find(n > 0 ? L"全部尋找：找到 " + std::to_wstring(n) + L" 個相符"
+                                  : L"全部尋找：找不到 " + quoted,
+                            n > 0 ? StatusKind::Success : StatusKind::NotFound);
+                return;
+            }
+            case FindAction::Replace:
+                run_replace(false);
+                return;
+            case FindAction::ReplaceAll: {
+                if (active_tab().read_only) {
+                    report_find(L"全部取代：文件為唯讀", StatusKind::NotFound);
+                    return;
+                }
+                std::size_t n = 0;
+                if (r.in_selection) {
+                    n = replace_in_selection(needle, to_utf8(r.replace_with), opts);
+                } else {
+                    auto& tab = active_tab();
+                    const auto q = search::compile(needle, opts);
+                    const auto res = search::replace_all_counted(
+                        q, tab.buffer.text(), effective_replacement(to_utf8(r.replace_with), opts),
+                        opts.use_regex);
+                    n = res.replacements;
+                    if (n > 0) {
+                        replace_whole_text(tab, res.text);
+                        sync_tabs_ui();
+                    }
+                }
+                report_find(L"全部取代：已取代 " + std::to_wstring(n) + L" 個",
+                            n > 0 ? StatusKind::Success : StatusKind::NotFound);
+                return;
+            }
+            case FindAction::ReplaceAllOpenDocs: {
+                const std::size_t n =
+                    replace_all_open_documents(needle, to_utf8(r.replace_with), opts);
+                report_find(L"在所有開啟的文件中全部取代：已取代 " + std::to_wstring(n) + L" 個",
+                            n > 0 ? StatusKind::Success : StatusKind::NotFound);
+                return;
+            }
+            case FindAction::FindInFiles:
+            case FindAction::ReplaceInFiles: {
+                const bool replace = r.action == FindAction::ReplaceInFiles;
+                const std::filesystem::path root(r.directory);
+                std::error_code ec;
+                if (r.directory.empty() || !std::filesystem::is_directory(root, ec)) {
+                    report_find(L"在檔案中尋找：資料夾不存在", StatusKind::NotFound);
+                    return;
+                }
+                if (replace) {
+                    const std::wstring q2 = L"確定要在「" + r.directory + L"」的所有檔案中取代 " +
+                                            quoted + L" 嗎？\n（會為修改的檔案建立 .bak 備份）";
+                    if (::MessageBoxW(find_dialog_.hwnd(), q2.c_str(), L"在檔案中取代",
+                                      MB_ICONQUESTION | MB_OKCANCEL) != IDOK) {
+                        return;
+                    }
+                }
+                FifParams p;
+                p.needle = needle;
+                p.replacement = effective_replacement(to_utf8(r.replace_with), opts);
+                p.root = root;
+                p.glob_filter = to_utf8(r.filters);
+                p.use_regex = opts.use_regex;
+                p.do_replace = replace;
+                p.recursive = r.recursive;
+                p.options = opts;
+                start_fif_async(p);
+                report_find(replace ? L"在檔案中取代：執行中…" : L"在檔案中尋找：搜尋中…",
+                            StatusKind::Info);
+                return;
+            }
+            case FindAction::MarkAll: {
+                if (r.purge_first) {
+                    clear_marks(1);
+                }
+                const std::size_t n = mark_all_matches(needle, opts, r.bookmark_line);
+                report_find(n > 0 ? L"標記：已標記 " + std::to_wstring(n) + L" 個相符"
+                                  : L"標記：找不到 " + quoted,
+                            n > 0 ? StatusKind::Success : StatusKind::NotFound);
+                return;
+            }
+            case FindAction::ClearMarks:
+                clear_marks(1);
+                report_find(L"已清除全部標記", StatusKind::Info);
+                return;
+            case FindAction::CopyMarked: {
+                const std::size_t n = copy_marked_text();
+                report_find(n > 0 ? L"已複製 " + std::to_wstring(n) + L" 個標記的文字"
+                                  : L"沒有標記的文字",
+                            n > 0 ? StatusKind::Success : StatusKind::NotFound);
+                return;
+            }
+            }
+        } catch (const std::exception& e) {
+            report_find(L"規則運算式錯誤：" + to_wide(e.what()), StatusKind::NotFound);
+        }
     }
 
     // ================================================================ frame (pass 1)
@@ -4189,6 +4413,7 @@ class MainWindow {
     }
 
     void save_settings_now() noexcept {
+        persist_find_dialog_state();
         try {
             store_view_options_to_settings();
             std::error_code ec;
@@ -4672,7 +4897,8 @@ class MainWindow {
         }
     }
 
-    void sort_tabs(int mode) {
+    /// mode 0 name, 1 path, 2 type (extension), 3 size; `ascending` false reverses.
+    void sort_tabs(int mode, bool ascending = true) {
         if (tabs_.size() < 2) {
             return;
         }
@@ -4688,10 +4914,17 @@ class MainWindow {
             if (mode == 1) {
                 return t.path.empty() ? t.tab_title() : t.path.wstring();
             }
+            if (mode == 3) {
+                wchar_t buf[32]{};
+                ::swprintf(buf, 32, L"%020llu",
+                           static_cast<unsigned long long>(t.buffer.text().size()));
+                return buf;
+            }
             return t.path.extension().wstring() + L"\x01" + t.tab_title();
         };
         std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
-            return ::lstrcmpiW(key(a).c_str(), key(b).c_str()) < 0;
+            const int c = ::lstrcmpiW(key(a).c_str(), key(b).c_str());
+            return ascending ? c < 0 : c > 0;
         });
         std::vector<DocumentTab> sorted;
         sorted.reserve(tabs_.size());
@@ -4941,8 +5174,8 @@ class MainWindow {
         }
         const std::wstring w = to_wide(word);
         std::wcsncpy(find_buf_, w.c_str(), std::size(find_buf_) - 1);
-        find_fr_.Flags |= FR_MATCHCASE;
-        find_fr_.Flags &= ~static_cast<DWORD>(FR_WHOLEWORD);
+        find_match_case_ = true;
+        find_whole_word_ = false;
         const bool regex = use_regex_search_;
         use_regex_search_ = false;
         run_find_next(forward);
@@ -5016,6 +5249,34 @@ class MainWindow {
             last_run_cmd_.empty() && !settings_.run_history.empty()
                 ? to_wide(settings_.run_history.front())
                 : last_run_cmd_;
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+        std::wstring command = init;
+        std::vector<std::wstring> whist = to_wide_list(settings_.run_history);
+        if (!dialogs::show_run_dialog(hwnd_, command, whist, chrome().is_dark) || command.empty()) {
+            return;
+        }
+        settings_.run_history = to_utf8_list(whist);
+        if (settings_.run_history.size() > 20) {
+            settings_.run_history.resize(20);
+        }
+        last_run_cmd_ = command;
+        const auto& at = active_tab();
+        dialogs::RunVariables vars;
+        vars.full_current_path = at.path.wstring();
+        vars.current_word = to_wide(token_at_caret(false));
+        {
+            const std::size_t head = at.buffer.selections()[at.buffer.primary_selection()].head;
+            const std::size_t line = at.buffer.char_to_line(head);
+            vars.current_line = line + 1;
+            vars.current_column = head - at.buffer.line_to_char(line) + 1;
+        }
+        {
+            wchar_t exe[MAX_PATH]{};
+            ::GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            vars.notedit_directory = std::filesystem::path(exe).parent_path().wstring();
+        }
+        std::wstring expanded = dialogs::expand_run_variables(command, vars);
+#else
         const auto cmd = prompt_text_input(
             hwnd_, L"執行...",
             L"要執行的程式 (可用 $(FULL_CURRENT_PATH) $(CURRENT_DIRECTORY) $(FILE_NAME) "
@@ -5033,6 +5294,7 @@ class MainWindow {
             hist.resize(20);
         }
         std::wstring expanded = expand_run_vars(*cmd, active_tab().path, to_wide(token_at_caret(false)));
+#endif
         STARTUPINFOW si{};
         si.cb = sizeof(si);
         PROCESS_INFORMATION pi{};
@@ -5164,8 +5426,8 @@ class MainWindow {
         if (macro_current_.empty()) {
             return;
         }
-        const auto name = prompt_text_input(hwnd_, L"儲存巨集", L"巨集名稱：",
-                                            L"巨集 " + std::to_wstring(settings_.macros.size() + 1));
+        const auto name = ask_text(L"儲存巨集", L"巨集名稱：",
+                                   L"巨集 " + std::to_wstring(settings_.macros.size() + 1));
         if (!name.has_value() || name->empty()) {
             return;
         }
@@ -5184,7 +5446,606 @@ class MainWindow {
         save_settings_now();
     }
 
+    // ================================================================ dialog hosts (2b-2b)
+    /// 摘要 rows (Notepad++ Summary: path, times, characters, words, lines, length, selection).
+    std::vector<std::pair<std::wstring, std::wstring>> summary_rows() {
+        std::vector<std::pair<std::wstring, std::wstring>> rows;
+        if (tabs_.empty()) {
+            return rows;
+        }
+        const auto& tab = active_tab();
+        rows.emplace_back(L"完整路徑", tab.path.empty() ? tab.tab_title() : tab.path.wstring());
+        if (!tab.path.empty()) {
+            WIN32_FILE_ATTRIBUTE_DATA fad{};
+            if (::GetFileAttributesExW(tab.path.c_str(), GetFileExInfoStandard, &fad) != 0) {
+                const auto fmt = [](const FILETIME& ft) {
+                    FILETIME lt{};
+                    SYSTEMTIME st{};
+                    ::FileTimeToLocalFileTime(&ft, &lt);
+                    ::FileTimeToSystemTime(&lt, &st);
+                    wchar_t b[64]{};
+                    ::swprintf(b, 64, L"%04u/%02u/%02u %02u:%02u:%02u", st.wYear, st.wMonth,
+                               st.wDay, st.wHour, st.wMinute, st.wSecond);
+                    return std::wstring(b);
+                };
+                rows.emplace_back(L"建立時間", fmt(fad.ftCreationTime));
+                rows.emplace_back(L"修改時間", fmt(fad.ftLastWriteTime));
+            }
+        }
+        if (tab.hex_mode) {
+            return rows;
+        }
+        const std::string& text = tab.buffer.text();
+        std::size_t chars = 0;
+        std::size_t non_ws = 0;
+        std::size_t words = 0;
+        bool in_word = false;
+        for (const char32_t cp : utf8::decode(text)) {
+            ++chars;
+            const bool ws = cp == U' ' || cp == U'\t' || cp == U'\n' || cp == U'\r' ||
+                            cp == 0x3000;
+            if (!ws) {
+                ++non_ws;
+            }
+            const bool w = is_word_codepoint(cp);
+            if (w && !in_word) {
+                ++words;
+            }
+            in_word = w;
+        }
+        rows.emplace_back(L"字元數 (不含空白)", with_thousands(non_ws));
+        rows.emplace_back(L"字元數 (含空白)", with_thousands(chars));
+        rows.emplace_back(L"字數", with_thousands(words));
+        rows.emplace_back(L"行數", with_thousands(tab.buffer.line_count()));
+        rows.emplace_back(L"文件長度", with_thousands(text.size()) + L" 位元組");
+        std::size_t sel_chars = 0;
+        std::size_t sel_bytes = 0;
+        for (const Sel& s : tab.buffer.selections()) {
+            sel_chars += s.end() - s.start();
+            sel_bytes += utf8::char_to_byte(text, s.end()) - utf8::char_to_byte(text, s.start());
+        }
+        rows.emplace_back(L"選取", with_thousands(sel_chars) + L" 個字元 (" +
+                                      with_thousands(sel_bytes) + L" 位元組)");
+        return rows;
+    }
+
+    void show_summary_dialog() {
+        const auto rows = summary_rows();
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+        std::vector<dialogs::SummaryRow> out;
+        for (const auto& [k, v] : rows) {
+            out.push_back(dialogs::SummaryRow{k, v});
+        }
+        dialogs::show_summary(hwnd_, out, chrome().is_dark);
+#else
+        std::wstring msg;
+        for (const auto& [k, v] : rows) {
+            msg += k + L"：" + v + L"\n";
+        }
+        ::MessageBoxW(hwnd_, msg.c_str(), L"摘要", MB_ICONINFORMATION | MB_OK);
+#endif
+    }
+
+    /// Display column (CJK = 2 cells, tabs to tab stops) of character `pos`.
+    std::size_t display_column_at(const DocumentTab& tab, std::size_t pos) const {
+        const std::size_t line = tab.buffer.char_to_line(pos);
+        const std::string_view lt = tab.buffer.line_text(line);
+        const std::size_t n = pos - tab.buffer.line_to_char(line);
+        std::size_t col = 0;
+        std::size_t k = 0;
+        const std::size_t tw = std::max<std::size_t>(1, settings_.tab_width);
+        for (const char32_t cp : utf8::decode(lt)) {
+            if (k++ >= n) {
+                break;
+            }
+            col = cp == U'\t' ? (col / tw + 1) * tw : col + (utf8::is_cjk(cp) ? 2U : 1U);
+        }
+        return col;
+    }
+
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+    void show_goto_dialog() {
+        auto& tab = active_tab();
+        const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
+        dialogs::GoToRequest req;
+        req.current_line = tab.buffer.char_to_line(s.head) + 1;
+        req.current_offset = utf8::char_to_byte(tab.buffer.text(), s.head);
+        req.max_line = tab.buffer.line_count();
+        req.max_offset = tab.buffer.text().size();
+        const auto r = dialogs::show_goto(hwnd_, req, chrome().is_dark);
+        if (!r.has_value()) {
+            return;
+        }
+        std::size_t pos = 0;
+        if (r->mode == dialogs::GoToMode::Line) {
+            const std::size_t line = static_cast<std::size_t>(
+                std::clamp<std::uint64_t>(r->value, 1, tab.buffer.line_count()) - 1);
+            pos = tab.buffer.line_to_char(line);
+        } else {
+            const std::size_t b = static_cast<std::size_t>(
+                std::min<std::uint64_t>(r->value, tab.buffer.text().size()));
+            pos = utf8::byte_to_char(tab.buffer.text(), b);
+        }
+        tab.buffer.set_selections({Sel::caret(pos)});
+        ensure_line_visible(tab, tab.buffer.char_to_line(pos));
+        ensure_caret_visible();
+        sync_tabs_ui();
+    }
+
+    void show_about_dialog() {
+        dialogs::AboutInfo info;
+        info.icon = static_cast<HICON>(::LoadImageW(hinst_, MAKEINTRESOURCEW(IDI_APP_ICON),
+                                                    IMAGE_ICON, 64, 64, LR_SHARED));
+        info.app_name = L"NotEdit C++20";
+        info.version = L"0.8.0";
+        info.build_info = L"建置：" + to_wide(std::string(__DATE__)) + L" " +
+                          to_wide(std::string(__TIME__)) +
+#if defined(__clang__)
+                          L"，Clang " + to_wide(std::string(__clang_version__));
+#elif defined(__GNUC__)
+                          L"，GCC " + to_wide(std::string(__VERSION__));
+#else
+                          L"";
+#endif
+        info.license_text =
+            L"以現代 C++20 與原生 Win32 API 撰寫的文字／十六進位編輯器。\r\n"
+            L"介面與快捷鍵參考 Notepad++ 的配置。\r\n以 MIT 授權釋出。";
+        info.url = L"https://github.com/";
+        dialogs::show_about(hwnd_, info, chrome().is_dark);
+    }
+
+    /// 直行編輯器 → lineops::column_fill_text / column_fill_numbers over the selection's
+    /// lines, at the display column of the selection start (rectangular or not).
+    void show_column_editor_dialog() {
+        if (tabs_.empty() || active_tab().hex_mode || active_tab().read_only) {
+            return;
+        }
+        const auto r = dialogs::show_column_editor(hwnd_, last_column_editor_, chrome().is_dark);
+        if (!r.has_value()) {
+            return;
+        }
+        last_column_editor_ = *r;
+        auto& tab = active_tab();
+        lineops::LineRange range{};
+        std::size_t col = 0;
+        const auto& sels = tab.buffer.selections();
+        if (sels.size() > 1) {  // rectangular / multi-caret: one caret per line
+            std::size_t first = SIZE_MAX;
+            std::size_t last = 0;
+            col = SIZE_MAX;
+            for (const Sel& s : sels) {
+                const std::size_t l = tab.buffer.char_to_line(s.start());
+                first = std::min(first, l);
+                last = std::max(last, l);
+                col = std::min(col, display_column_at(tab, s.start()));
+            }
+            range = {first, last};
+        } else {
+            range = primary_line_range(tab);
+            col = display_column_at(tab, sels[tab.buffer.primary_selection()].start());
+        }
+        if (!r->numeric) {
+            apply_line_result(tab, lineops::column_fill_text(tab.buffer, range, col,
+                                                             to_utf8(r->text), settings_.tab_width));
+            return;
+        }
+        lineops::NumberFill fill;
+        fill.start = r->initial;
+        fill.step = r->increment;
+        fill.repeat = static_cast<std::size_t>(std::max(1, r->repeat));
+        fill.pad = r->pad == dialogs::ColumnPad::Zeros    ? lineops::NumberPad::Zero
+                   : r->pad == dialogs::ColumnPad::Spaces ? lineops::NumberPad::Space
+                                                          : lineops::NumberPad::None;
+        switch (r->format) {
+        case dialogs::ColumnNumberFormat::Hex: fill.base = 16; break;
+        case dialogs::ColumnNumberFormat::Octal: fill.base = 8; break;
+        case dialogs::ColumnNumberFormat::Binary: fill.base = 2; break;
+        default: fill.base = 10; break;
+        }
+        fill.uppercase = r->hex_uppercase;
+        apply_line_result(tab, lineops::column_fill_numbers(tab.buffer, range, col, fill,
+                                                            settings_.tab_width));
+    }
+
+    /// Shortcut mapper rows: every menu item that shows a shortcut, by top-level menu.
+    void collect_shortcut_rows(HMENU m, const std::wstring& category,
+                               std::vector<dialogs::ShortcutRow>& out) const {
+        const int n = ::GetMenuItemCount(m);
+        for (int i = 0; i < n; ++i) {
+            wchar_t buf[256]{};
+            MENUITEMINFOW mii{};
+            mii.cbSize = sizeof(mii);
+            mii.fMask = MIIM_STRING | MIIM_SUBMENU | MIIM_FTYPE;
+            mii.dwTypeData = buf;
+            mii.cch = 255;
+            if (::GetMenuItemInfoW(m, static_cast<UINT>(i), TRUE, &mii) == 0 ||
+                (mii.fType & MFT_SEPARATOR) != 0) {
+                continue;
+            }
+            std::wstring text = buf;
+            text.erase(std::remove(text.begin(), text.end(), L'&'), text.end());
+            if (mii.hSubMenu != nullptr) {
+                collect_shortcut_rows(mii.hSubMenu, category.empty() ? text : category, out);
+                continue;
+            }
+            const std::size_t tabpos = text.find(L'\t');
+            if (tabpos != std::wstring::npos) {
+                out.push_back({category, text.substr(0, tabpos), text.substr(tabpos + 1)});
+            }
+        }
+    }
+
+    void show_shortcut_mapper_dialog() {
+        std::vector<dialogs::ShortcutRow> rows;
+        collect_shortcut_rows(menu_bar_, L"", rows);
+        rows.push_back({L"巨集", L"開始/停止錄製", L"Ctrl+Shift+R"});
+        dialogs::show_shortcut_mapper(hwnd_, rows, chrome().is_dark);
+    }
+#endif  // NOTEDIT_HAVE_DIALOGS_SIMPLE
+
+#if NOTEDIT_HAVE_DIALOGS_PREFS
+    void show_windows_list_dialog() {
+        dialogs::WindowsDialogHost host;
+        // Cookie = tab index + 1; the dialog re-queries the list after every action.
+        host.list_documents = [this]() {
+            std::vector<dialogs::WindowEntry> v;
+            for (std::size_t i = 0; i < tabs_.size(); ++i) {
+                const auto& t = tabs_[i];
+                dialogs::WindowEntry e;
+                e.id = i + 1;
+                e.name = t.tab_title();
+                e.path = t.path.wstring();
+                e.type = document_type_description(t.language);
+                e.size = t.hex_mode ? 0 : t.buffer.text().size();
+                e.modified = t.is_dirty();
+                v.push_back(std::move(e));
+            }
+            return v;
+        };
+        host.activate = [this](std::uintptr_t id) {
+            if (id >= 1 && id <= tabs_.size()) {
+                activate_tab(id - 1);
+                sync_tabs_ui();
+            }
+        };
+        host.save = [this](const std::vector<std::uintptr_t>& ids) {
+            const std::size_t keep = active_index();
+            for (const auto id : ids) {
+                if (id >= 1 && id <= tabs_.size()) {
+                    activate_tab(id - 1);
+                    cmd_file_save(false);
+                }
+            }
+            if (keep < tabs_.size()) {
+                activate_tab(keep);
+            }
+            sync_tabs_ui();
+        };
+        host.close = [this](const std::vector<std::uintptr_t>& ids) {
+            std::vector<std::uintptr_t> sorted = ids;
+            std::sort(sorted.rbegin(), sorted.rend());  // highest index first
+            for (const auto id : sorted) {
+                if (id >= 1 && id <= tabs_.size()) {
+                    close_tab_via_command(id - 1);
+                }
+            }
+        };
+        host.sort_tabs = [this](dialogs::WindowsSortKey key, bool ascending) {
+            sort_tabs(static_cast<int>(key), ascending);
+        };
+        dialogs::show_windows_dialog(hwnd_, host, chrome().is_dark);
+    }
+
+    dialogs::PreferencesModel preferences_from_settings() {
+        store_view_options_to_settings();
+        const auto& s = settings_;
+        dialogs::PreferencesModel m;
+        m.show_toolbar = s.toolbar_visible;
+        m.large_icons = s.toolbar_large;
+        m.caret_width = std::clamp(s.view_caret_width, 1, 3);
+        m.highlight_current_line = s.view_highlight_current_line;
+        m.multi_edit = s.view_multi_edit;
+        m.scroll_beyond_last_line = s.view_scroll_beyond_last_line;
+        m.line_spacing = std::clamp(static_cast<int>(std::lround((s.view_line_spacing - 1.0) * 10.0)), 0, 8);
+        m.dark_mode = chrome().is_dark;
+        m.theme = editor_theme_name(editor_theme());
+        m.show_line_numbers = s.show_line_numbers;
+        m.show_bookmark_margin = s.view_show_bookmark_margin;
+        m.show_fold_margin = s.view_show_fold_margin;
+        m.vertical_edge_column = s.view_edge_column;
+        m.tab_width = static_cast<int>(s.tab_width);
+        m.tab_to_spaces = s.view_tab_inserts_spaces;
+        m.auto_indent = static_cast<dialogs::AutoIndent>(std::clamp(s.view_auto_indent, 0, 2));
+        m.smart_highlight = s.view_smart_highlight;
+        m.match_brace_highlight = s.view_brace_highlight;
+        m.autocomplete = s.autocomplete;
+        m.autocomplete_from_char = s.autocomplete_from_char;
+        m.auto_close_paren = m.auto_close_bracket = m.auto_close_brace = s.view_auto_close_brackets;
+        m.auto_close_dquote = m.auto_close_squote = s.view_auto_close_quotes;
+        m.font_points = s.font_size;
+        m.recent_files_max = static_cast<int>(kMaxRecentFiles);
+        return m;
+    }
+
+    /// Live apply (also the final apply): model -> Settings / EditorViewOptions / frame.
+    void apply_preferences(const dialogs::PreferencesModel& m) {
+        auto& s = settings_;
+        s.toolbar_visible = m.show_toolbar;
+        s.toolbar_large = m.large_icons;
+        s.view_caret_width = std::clamp(m.caret_width, 1, 3);
+        s.view_highlight_current_line = m.highlight_current_line;
+        s.view_multi_edit = m.multi_edit;
+        s.view_scroll_beyond_last_line = m.scroll_beyond_last_line;
+        s.view_line_spacing = 1.0 + std::clamp(m.line_spacing, 0, 8) * 0.1;
+        s.show_line_numbers = m.show_line_numbers;
+        s.view_show_bookmark_margin = m.show_bookmark_margin;
+        s.view_show_fold_margin = m.show_fold_margin;
+        s.view_edge_column = std::max(0, m.vertical_edge_column);
+        s.tab_width = static_cast<std::size_t>(std::clamp(m.tab_width, 1, 16));
+        s.view_tab_inserts_spaces = m.tab_to_spaces;
+        s.view_auto_indent = static_cast<int>(m.auto_indent);
+        s.view_smart_highlight = m.smart_highlight;
+        s.view_brace_highlight = m.match_brace_highlight;
+        s.autocomplete = m.autocomplete;
+        s.autocomplete_from_char = std::clamp(m.autocomplete_from_char, 1, 9);
+        s.view_auto_close_brackets = m.auto_close_paren || m.auto_close_bracket || m.auto_close_brace;
+        s.view_auto_close_quotes = m.auto_close_dquote || m.auto_close_squote;
+        const bool font_changed = s.font_size != m.font_points;
+        s.font_size = std::clamp(m.font_points, 6, 72);
+        load_view_options_from_settings();
+        commit_view_options();
+        for (int i = 0; i < editor_theme_count(); ++i) {
+            if (m.theme == editor_theme_name(i) && i != editor_theme()) {
+                apply_theme(i);
+                break;
+            }
+        }
+        if (m.dark_mode != chrome().is_dark) {
+            toggle_dark_theme();
+        }
+        if (font_changed) {
+            rebuild_fonts();
+        }
+        layout_children();
+        invalidate_canvases();
+    }
+
+    void show_preferences_dialog() {
+        dialogs::PreferencesModel model = preferences_from_settings();
+        dialogs::PreferencesHost host;
+        for (int i = 0; i < editor_theme_count(); ++i) {
+            host.theme_names.emplace_back(editor_theme_name(i));
+        }
+        for (const auto& li : highlight::languages()) {
+            host.languages.push_back(to_wide(std::string(li.display_name)));
+        }
+        host.on_apply = [this](const dialogs::PreferencesModel& m) { apply_preferences(m); };
+        if (dialogs::show_preferences(hwnd_, model, host, chrome().is_dark)) {
+            apply_preferences(model);
+            save_settings_now();
+        }
+    }
+#endif  // NOTEDIT_HAVE_DIALOGS_PREFS
+
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+    // ================================================================ word completion
+    /// Word range [start, caret) being completed; empty when the caret is not after a word.
+    std::pair<std::size_t, std::size_t> ac_prefix_range() {
+        const auto& tab = active_tab();
+        const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
+        if (!s.is_empty() || tab.buffer.selections().size() != 1) {
+            return {s.head, s.head};
+        }
+        const auto wr = autocomplete::word_range_at(tab.buffer.text(), s.head);
+        if (wr.empty() || wr.start >= s.head || wr.end != s.head) {
+            return {s.head, s.head};
+        }
+        return {wr.start, s.head};
+    }
+
+    /// Opens or refreshes the popup. `forced` (Ctrl+Enter) ignores the minimum length.
+    void show_autocomplete(bool forced) {
+        if (tabs_.empty() || active_tab().hex_mode || active_tab().read_only) {
+            ac_hide();
+            return;
+        }
+        const auto& tab = active_tab();
+        const auto [a, b] = ac_prefix_range();
+        const std::size_t min_len =
+            forced ? 1U : static_cast<std::size_t>(std::max(1, settings_.autocomplete_from_char));
+        if (b - a < min_len) {
+            ac_hide();
+            return;
+        }
+        const std::string& text = tab.buffer.text();
+        const std::size_t b0 = utf8::char_to_byte(text, a);
+        const std::size_t b1 = utf8::char_to_byte(text, b);
+        const std::string prefix = text.substr(b0, b1 - b0);
+        ac_items_ = autocomplete::collect_word_completions(text, prefix, 50, true);
+        if (ac_items_.empty()) {
+            ac_hide();
+            return;
+        }
+        if (ac_popup_ == nullptr) {
+            ac_popup_ = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                                          L"LISTBOX", L"",
+                                          WS_POPUP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
+                                              LBS_NOINTEGRALHEIGHT,
+                                          0, 0, 0, 0, hwnd_, nullptr, hinst_, nullptr);
+            ::SendMessageW(ac_popup_, WM_SETFONT, reinterpret_cast<WPARAM>(ui_font_), TRUE);
+        }
+        ::SendMessageW(ac_popup_, LB_RESETCONTENT, 0, 0);
+        int widest = 0;
+        for (const auto& w : ac_items_) {
+            const std::wstring ws = to_wide(w);
+            ::SendMessageW(ac_popup_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ws.c_str()));
+            widest = std::max(widest, static_cast<int>(ws.size()));
+        }
+        ::SendMessageW(ac_popup_, LB_SETCURSEL, 0, 0);
+        // Position under the caret (folded / wrapped rows are approximated by line index).
+        HWND canvas = active_canvas();
+        const std::size_t ln = tab.buffer.char_to_line(b);
+        const std::size_t cell =
+            char_index_to_cell_col(tab.buffer.line_text(ln), a - tab.buffer.line_to_char(ln));
+        POINT pt{text_origin_x(tab) +
+                     static_cast<int>(cell > tab.left_col ? cell - tab.left_col : 0) * char_w_,
+                 static_cast<int>(ln > tab.top_line ? ln - tab.top_line + 1 : 1) * line_h_};
+        ::ClientToScreen(canvas, &pt);
+        const int item_h = static_cast<int>(::SendMessageW(ac_popup_, LB_GETITEMHEIGHT, 0, 0));
+        const int rows = std::min<int>(static_cast<int>(ac_items_.size()), 10);
+        const int w = std::clamp(widest * dpi_scale(9) + dpi_scale(30), dpi_scale(120), dpi_scale(420));
+        const int h = rows * item_h + dpi_scale(4);
+        ::SetWindowPos(ac_popup_, HWND_TOPMOST, pt.x, pt.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        ac_active_ = true;
+    }
+
+    void ac_hide() {
+        if (ac_popup_ != nullptr && ac_active_) {
+            ::ShowWindow(ac_popup_, SW_HIDE);
+        }
+        ac_active_ = false;
+    }
+
+    /// Replaces the typed prefix with the chosen word (one undo step).
+    void ac_accept() {
+        const LRESULT sel = ::SendMessageW(ac_popup_, LB_GETCURSEL, 0, 0);
+        const auto [a, b] = ac_prefix_range();
+        ac_hide();
+        if (sel == LB_ERR || static_cast<std::size_t>(sel) >= ac_items_.size() || a == b) {
+            return;
+        }
+        auto& tab = active_tab();
+        SelEdit e;
+        e.start = a;
+        e.end = b;
+        e.text = ac_items_[static_cast<std::size_t>(sel)];
+        e.caret = utf8::char_count(e.text);
+        apply_selection_edits(tab, {std::move(e)}, EditKind::Other);
+        sync_tabs_ui();
+    }
+
+    /// Keys for the open popup (focus stays in the editor). Returns true when consumed.
+    bool ac_handle_key(const MSG& msg) {
+        if (!ac_active_) {
+            return false;
+        }
+        if (msg.message == WM_KEYDOWN && msg.hwnd == active_canvas()) {
+            const LRESULT cur = ::SendMessageW(ac_popup_, LB_GETCURSEL, 0, 0);
+            const int n = static_cast<int>(ac_items_.size());
+            int next = static_cast<int>(cur);
+            switch (msg.wParam) {
+            case VK_UP: next = std::max(0, next - 1); break;
+            case VK_DOWN: next = std::min(n - 1, next + 1); break;
+            case VK_PRIOR: next = std::max(0, next - 9); break;
+            case VK_NEXT: next = std::min(n - 1, next + 9); break;
+            case VK_RETURN:
+            case VK_TAB:
+                ac_accept();
+                return true;
+            case VK_ESCAPE:
+                ac_hide();
+                return true;
+            case VK_LEFT:
+            case VK_RIGHT:
+            case VK_HOME:
+            case VK_END:
+                ac_hide();
+                return false;
+            default:
+                return false;
+            }
+            ::SendMessageW(ac_popup_, LB_SETCURSEL, static_cast<WPARAM>(next), 0);
+            return true;
+        }
+        if (msg.message == WM_LBUTTONDBLCLK && msg.hwnd == ac_popup_) {
+            ac_accept();
+            return true;
+        }
+        if ((msg.message == WM_LBUTTONDOWN || msg.message == WM_NCLBUTTONDOWN) &&
+            msg.hwnd != ac_popup_) {
+            ac_hide();
+        }
+        return false;
+    }
+
+    /// After a character reached the editor: filter the open popup, or open it while
+    /// typing when 自動完成 is on and the word is long enough.
+    void ac_after_message(const MSG& msg) {
+        if (msg.message != WM_CHAR || tabs_.empty() || msg.hwnd != active_canvas()) {
+            if (msg.message == WM_KILLFOCUS) {
+                ac_hide();
+            }
+            return;
+        }
+        if (ac_active_ || settings_.autocomplete) {
+            show_autocomplete(false);
+        }
+    }
+#endif  // NOTEDIT_HAVE_AUTOCOMPLETE
+
+    /// Text prompt: the dialogs module's input box when available.
+    std::optional<std::wstring> ask_text(const std::wstring& title, const std::wstring& prompt,
+                                         const std::wstring& initial) {
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+        dialogs::InputBoxOptions o;
+        o.title = title;
+        o.prompt = prompt;
+        o.initial = initial;
+        return dialogs::show_input_box(hwnd_, o, chrome().is_dark);
+#else
+        return prompt_text_input(hwnd_, title, prompt, initial);
+#endif
+    }
+
     void run_macro_multiple() {
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+        std::vector<std::wstring> names{L"目前錄製的巨集"};
+        for (const auto& entry : settings_.macros) {
+            names.push_back(to_wide(entry.substr(0, entry.find('\t'))));
+        }
+        const auto choice =
+            dialogs::show_run_macro_dialog(hwnd_, names, last_run_macro_choice_, chrome().is_dark);
+        if (!choice.has_value()) {
+            return;
+        }
+        last_run_macro_choice_ = *choice;
+        std::vector<std::string> steps = macro_current_;
+        if (choice->macro_index > 0 && choice->macro_index - 1 < settings_.macros.size()) {
+            const std::string& entry = settings_.macros[choice->macro_index - 1];
+            const std::size_t tabpos = entry.find('\t');
+            steps = tabpos == std::string::npos
+                        ? std::vector<std::string>{}
+                        : split_macro(std::string_view{entry}.substr(tabpos + 1));
+        }
+        if (steps.empty() || tabs_.empty()) {
+            return;
+        }
+        if (choice->until_end_of_file) {
+            // Run until the caret stops advancing or reaches the end of the document.
+            for (int guard = 0; guard < 1000000; ++guard) {
+                const auto& t = active_tab();
+                const std::size_t before = t.buffer.selections()[t.buffer.primary_selection()].head;
+                if (before >= t.buffer.char_length()) {
+                    break;
+                }
+                play_macro(steps);
+                const auto& t2 = active_tab();
+                const std::size_t after = t2.buffer.selections()[t2.buffer.primary_selection()].head;
+                if (after <= before) {
+                    break;
+                }
+            }
+        } else {
+            for (int i = 0; i < std::clamp(choice->times, 0, 100000); ++i) {
+                play_macro(steps);
+            }
+        }
+#else
+        run_macro_multiple_legacy();
+#endif
+    }
+
+    void run_macro_multiple_legacy() {
         const auto count = prompt_text_input(hwnd_, L"多次執行巨集", L"執行次數：", L"1");
         if (!count.has_value()) {
             return;
@@ -6168,6 +7029,9 @@ class MainWindow {
         if (hwnd_ != nullptr) {
             ::DrawMenuBar(hwnd_);
         }
+        if (find_dialog_created_) {
+            find_dialog_.set_dark(c.is_dark);
+        }
         update_toolbar_theme_tooltip();
         invalidate_toolbar();
         invalidate_canvases();
@@ -6831,6 +7695,33 @@ class MainWindow {
             case kCmdSearchFindAllOpen:
                 find_all_in_documents(needle, opts, id == kCmdSearchFindAllOpen);
                 return true;
+            case kCmdSearchMark:
+                open_find_dialog(dialogs::FindTab::Mark);
+                return true;
+            case kCmdViewSummary:
+                show_summary_dialog();
+                return true;
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+            case kCmdEditColumnEditor:
+                show_column_editor_dialog();
+                return true;
+            case kCmdSetShortcuts:
+                show_shortcut_mapper_dialog();
+                return true;
+#endif
+#if NOTEDIT_HAVE_DIALOGS_PREFS
+            case kCmdWinWindows:
+                show_windows_list_dialog();
+                return true;
+            case kCmdSetPrefs:
+                show_preferences_dialog();
+                return true;
+#endif
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+            case kCmdEditAutoComplete:
+                show_autocomplete(true);
+                return true;
+#endif
             default:
                 return false;
             }
@@ -7445,7 +8336,10 @@ class MainWindow {
                           L"命令列參數", MB_ICONINFORMATION | MB_OK);
             return true;
         case kCmdHelpAbout:
-            // PASS2: replace with the dialogs module's 關於 dialog.
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+            show_about_dialog();
+            return true;
+#endif
             ::MessageBoxW(hwnd_,
                           L"NotEdit C++20\n以現代 C++20 與原生 Win32 API 撰寫的文字／十六進位編輯器。\n\n"
                           L"介面與快捷鍵參考 Notepad++ 的配置；以 MIT 授權釋出。",
@@ -7642,27 +8536,17 @@ class MainWindow {
             break;
         }
         case kCmdSearchFind:
-            open_find_or_replace(false);
+            open_find_dialog(dialogs::FindTab::Find);
             break;
         case kCmdSearchReplace:
-            open_find_or_replace(true);
+            open_find_dialog(dialogs::FindTab::Replace);
             break;
         case kCmdSearchFindNext:
             run_find_next(true);
             break;
-        case kCmdSearchFindInFiles: {
-            std::filesystem::path def_dir = workspace_root_;
-            if (def_dir.empty() && !tab.path.empty()) {
-                def_dir = tab.path.parent_path();
-            }
-            if (def_dir.empty()) {
-                def_dir = std::filesystem::current_path();
-            }
-            if (const auto params = prompt_fif_dialog(hwnd_, def_dir); params.has_value()) {
-                start_fif_async(*params);
-            }
+        case kCmdSearchFindInFiles:
+            open_find_dialog(dialogs::FindTab::FindInFiles);
             break;
-        }
         case kCmdSearchUndoRif: {
             if (last_rif_backups_.empty()) {
                 ::MessageBoxW(hwnd_, L"目前沒有可復原的檔案取代備份。", L"復原檔案取代",
@@ -7694,6 +8578,10 @@ class MainWindow {
             if (tab.hex_mode) {
                 break;
             }
+#if NOTEDIT_HAVE_DIALOGS_SIMPLE
+            show_goto_dialog();
+            break;
+#endif
             if (const auto target = prompt_line_number(hwnd_, tab.buffer.line_count());
                 target.has_value()) {
                 const std::size_t idx = *target - 1;
@@ -7994,8 +8882,8 @@ class MainWindow {
 
     search::SearchOptions current_search_options() const noexcept {
         return search::SearchOptions{
-            .match_case = (find_fr_.Flags & FR_MATCHCASE) != 0,
-            .whole_word = (find_fr_.Flags & FR_WHOLEWORD) != 0,
+            .match_case = find_match_case_,
+            .whole_word = find_whole_word_,
             .use_regex = use_regex_search_,
             .extended = search_extended_ && !use_regex_search_,
             .dot_matches_newline = search_dot_nl_,
@@ -8018,18 +8906,27 @@ class MainWindow {
             const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
             const std::size_t b0 = utf8::char_to_byte(tab.buffer.text(), sel.start());
             const std::size_t b1 = utf8::char_to_byte(tab.buffer.text(), sel.end());
-            const auto match = search::find_next(q, tab.buffer.text(), b0, b1, forward);
+            const auto match = search::find_next(q, tab.buffer.text(), b0, b1, forward, find_wrap_);
             if (!match.has_value()) {
-                ::MessageBoxW(hwnd_, L"找不到符合的文字。", L"尋找", MB_ICONINFORMATION | MB_OK);
+                report_find(L"尋找：找不到 \"" + std::wstring(find_buf_) + L"\"",
+                            dialogs::StatusKind::NotFound);
                 return;
             }
+            const bool wrapped = forward ? match->start < b1 : match->start > b0;
             const std::size_t c0 = utf8::byte_to_char(tab.buffer.text(), match->start);
             const std::size_t c1 = utf8::byte_to_char(tab.buffer.text(), match->end);
             tab.buffer.set_selections({Sel::range(c0, c1)});
             ensure_caret_visible();
             sync_tabs_ui();
+            if (wrapped) {
+                report_find(forward ? L"尋找：已到達文件結尾，從頭繼續尋找"
+                                    : L"尋找：已到達文件開頭，從結尾繼續尋找",
+                            dialogs::StatusKind::Info);
+            } else {
+                report_find(L"", dialogs::StatusKind::Info);
+            }
         } catch (const std::exception& e) {
-            ::MessageBoxW(hwnd_, to_wide(e.what()).c_str(), L"搜尋錯誤", MB_ICONWARNING | MB_OK);
+            report_find(L"規則運算式錯誤：" + to_wide(e.what()), dialogs::StatusKind::NotFound);
         }
     }
 
@@ -8052,14 +8949,13 @@ class MainWindow {
                                                              use_regex_search_);
                 const std::size_t count = res.replacements;
                 if (count == 0) {
-                    ::MessageBoxW(hwnd_, L"找不到符合的文字。", L"全部取代",
-                                  MB_ICONINFORMATION | MB_OK);
+                    report_find(L"全部取代：已取代 0 個", dialogs::StatusKind::NotFound);
                     return;
                 }
                 replace_whole_text(tab, res.text);
                 sync_tabs_ui();
-                const std::wstring msg = L"已完成取代，共 " + std::to_wstring(count) + L" 處。";
-                ::MessageBoxW(hwnd_, msg.c_str(), L"全部取代", MB_ICONINFORMATION | MB_OK);
+                report_find(L"全部取代：已取代 " + std::to_wstring(count) + L" 個",
+                            dialogs::StatusKind::Success);
                 return;
             }
 
@@ -8078,7 +8974,7 @@ class MainWindow {
             }
             run_find_next(true);
         } catch (const std::exception& e) {
-            ::MessageBoxW(hwnd_, to_wide(e.what()).c_str(), L"取代錯誤", MB_ICONWARNING | MB_OK);
+            report_find(L"規則運算式錯誤：" + to_wide(e.what()), dialogs::StatusKind::NotFound);
         }
     }
 
@@ -10763,19 +11659,6 @@ class MainWindow {
             self = reinterpret_cast<MainWindow*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         }
 
-        if (self != nullptr && msg == self->find_msg_id_ && self->find_msg_id_ != 0) {
-            const auto* fr = reinterpret_cast<const FINDREPLACEW*>(lp);
-            if ((fr->Flags & FR_DIALOGTERM) != 0) {
-                self->find_dlg_ = nullptr;
-            } else if ((fr->Flags & FR_FINDNEXT) != 0) {
-                self->run_find_next((fr->Flags & FR_DOWN) != 0);
-            } else if ((fr->Flags & FR_REPLACE) != 0) {
-                self->run_replace(false);
-            } else if ((fr->Flags & FR_REPLACEALL) != 0) {
-                self->run_replace(true);
-            }
-            return 0;
-        }
 
         if (self != nullptr) {
             switch (msg) {
@@ -11447,9 +12330,19 @@ class MainWindow {
     std::size_t diff_deleted_{0};
     std::size_t diff_changed_{0};
 
-    UINT find_msg_id_{0};
-    HWND find_dlg_{nullptr};
-    FINDREPLACEW find_fr_{};
+    dialogs::FindReplaceDialog find_dialog_{};
+    bool find_dialog_created_{false};
+    bool find_dialog_used_{false};
+    bool find_match_case_{false};
+    bool find_whole_word_{false};
+    bool find_wrap_{true};
+    dialogs::RunMacroChoice last_run_macro_choice_{};
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+    HWND ac_popup_{nullptr};
+    bool ac_active_{false};
+    std::vector<std::string> ac_items_{};
+#endif
+    dialogs::ColumnEditorResult last_column_editor_{};
     wchar_t find_buf_[256]{};
     wchar_t replace_buf_[256]{};
 
