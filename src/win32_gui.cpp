@@ -2962,7 +2962,7 @@ class MainWindow {
         case kCmdHelpAbout:
             ::MessageBoxW(
                 hwnd_,
-                L"NotEdit C++20 (v0.7.1 — Full Parity)\n以現代 C++20 與原生 Windows Win32 "
+                L"NotEdit C++20 (v0.8.0 — Full Parity)\n以現代 C++20 與原生 Windows Win32 "
                 L"API 重新改寫。\n\n"
                 L"支援資料夾工作區與函式清單側邊欄、跨檔尋找／取代背景面板、分割檢視與並"
                 L"排 Diff (F7/F8)、工作階段與當機自動還原，並內建 28 枚 Fluent 風格高 DPI "

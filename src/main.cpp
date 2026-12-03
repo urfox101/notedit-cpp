@@ -37,9 +37,10 @@
 namespace {
 
 void print_usage() {
-    std::cout << "NotEdit C++20 (v0.7.1) — 現代 C++20 原生視窗版\n"
+    std::cout << "NotEdit C++20 (v0.8.0) — 現代 C++20 原生視窗版\n"
               << "用法：\n"
               << "  notedit [檔案...]                   啟動原生 Windows GUI（Linux 則啟用 TUI）\n"
+              << "  notedit --version                   顯示版本資訊\n"
               << "  notedit --smoke-test                執行核心自我檢查並退出\n"
               << "  notedit --install-shell             安裝 Windows 檔案總管右鍵選單 (HKCU)\n"
               << "  notedit --uninstall-shell           移除 Windows 檔案總管右鍵選單\n"
@@ -161,6 +162,10 @@ int run_tui(const std::filesystem::path& file_path) {
 int run_app(const std::vector<std::string>& args) {
     if (!args.empty() && (args[0] == "--help" || args[0] == "-h")) {
         print_usage();
+        return 0;
+    }
+    if (!args.empty() && (args[0] == "--version" || args[0] == "-v")) {
+        std::cout << "NotEdit C++20 v0.8.0\n";
         return 0;
     }
     if (!args.empty() && args[0] == "--smoke-test") {

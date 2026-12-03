@@ -223,7 +223,7 @@ AiResponse query_openrouter(const AiRequest& req) {
                              "\"},{\"role\":\"user\",\"content\":\"" + json_escape(user_content) +
                              "\"}]}";
 
-    const WinHttpGuard session(::WinHttpOpen(L"NotEdit-Cpp/0.7.1",
+    const WinHttpGuard session(::WinHttpOpen(L"NotEdit-Cpp/0.8.0",
                                              WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (session.get() == nullptr) {
