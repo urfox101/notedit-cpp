@@ -23,7 +23,7 @@
 //   NOTEDIT_HAVE_AUTOCOMPLETE   : notedit/autocomplete.hpp (word completion popup)
 // ---------------------------------------------------------------------------------------
 #ifndef NOTEDIT_HAVE_DIALOGS_SIMPLE
-#define NOTEDIT_HAVE_DIALOGS_SIMPLE 0
+#define NOTEDIT_HAVE_DIALOGS_SIMPLE 1
 #endif
 #ifndef NOTEDIT_HAVE_DIALOGS_PREFS
 #define NOTEDIT_HAVE_DIALOGS_PREFS 1
