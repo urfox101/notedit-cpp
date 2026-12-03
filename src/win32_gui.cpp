@@ -3044,8 +3044,82 @@ class MainWindow {
         return toolbar_shown() ? dpi_scale(settings_.toolbar_large ? 46 : 38) : 0;
     }
 
+    static constexpr int kToolbarChevron = 1000;
+
+    int toolbar_chevron_w() const noexcept { return dpi_scale(settings_.toolbar_large ? 22 : 16); }
+
+    /// Index of the first toolbar item that does not fit (the chevron shows it and the rest);
+    /// -1 when every item fits.
+    int toolbar_first_hidden() const noexcept {
+        if (toolbar_hwnd_ == nullptr) {
+            return -1;
+        }
+        RECT rc{};
+        ::GetClientRect(toolbar_hwnd_, &rc);
+        const int count = static_cast<int>(std::size(kToolbarItems));
+        if (count == 0 || toolbar_item_rect(count - 1).right <= rc.right) {
+            return -1;
+        }
+        const int limit = rc.right - toolbar_chevron_w() - dpi_scale(4);
+        for (int i = 0; i < count; ++i) {
+            if (toolbar_item_rect(i).right > limit) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /// » chevron: pops the hidden toolbar buttons up as a menu.
+    void show_toolbar_overflow_menu() {
+        const int first = toolbar_first_hidden();
+        if (first < 0) {
+            return;
+        }
+        HMENU m = ::CreatePopupMenu();
+        bool last_sep = true;
+        const int count = static_cast<int>(std::size(kToolbarItems));
+        for (int i = first; i < count; ++i) {
+            const auto& item = kToolbarItems[i];
+            if (item.is_separator) {
+                if (!last_sep) {
+                    ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+                    last_sep = true;
+                }
+                continue;
+            }
+            const wchar_t* text = item.cmd == kCmdViewDark ? theme_tooltip_text() : item.tooltip;
+            UINT flags = MF_STRING;
+            if (!tabs_.empty() && !is_cmd_enabled(item.cmd)) {
+                flags |= MF_GRAYED;
+            }
+            if (is_toolbar_item_active(item)) {
+                flags |= MF_CHECKED;
+            }
+            ::AppendMenuW(m, flags, item.cmd, text);
+            last_sep = false;
+        }
+        const RECT cr = toolbar_item_rect(kToolbarChevron);
+        POINT pt{cr.right, cr.bottom};
+        ::ClientToScreen(toolbar_hwnd_, &pt);
+        const UINT id = static_cast<UINT>(::TrackPopupMenu(
+            m, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd_,
+            nullptr));
+        ::DestroyMenu(m);
+        if (id != 0) {
+            handle_command(id);
+        }
+    }
+
     RECT toolbar_item_rect(int target_idx) const noexcept {
         const bool large = settings_.toolbar_large;
+        if (target_idx == kToolbarChevron) {
+            RECT rc{};
+            ::GetClientRect(toolbar_hwnd_, &rc);
+            const int bh = dpi_scale(large ? 36 : 28);
+            const int by = (dpi_scale(large ? 46 : 38) - bh) / 2;
+            return RECT{rc.right - toolbar_chevron_w() - dpi_scale(2), by, rc.right - dpi_scale(2),
+                        by + bh};
+        }
         const int bar_h = dpi_scale(large ? 46 : 38);
         const int btn_w = dpi_scale(large ? 34 : 24);
         const int btn_h = dpi_scale(large ? 36 : 28);
@@ -3072,8 +3146,16 @@ class MainWindow {
     }
 
     int hit_test_toolbar_button(int x, int y) const noexcept {
-        const int count = static_cast<int>(std::size(kToolbarItems));
+        const int first_hidden = toolbar_first_hidden();
+        const int count =
+            first_hidden >= 0 ? first_hidden : static_cast<int>(std::size(kToolbarItems));
         const POINT pt{x, y};
+        if (first_hidden >= 0) {
+            const RECT cr = toolbar_item_rect(kToolbarChevron);
+            if (::PtInRect(&cr, pt) != 0) {
+                return kToolbarChevron;
+            }
+        }
         for (int i = 0; i < count; ++i) {
             if (kToolbarItems[i].is_separator) {
                 continue;
@@ -3087,8 +3169,7 @@ class MainWindow {
     }
 
     const wchar_t* theme_tooltip_text() const noexcept {
-        return settings_.dark_mode ? L"切換淺色主題 (GitHub Light)"
-                                   : L"切換深色主題 (One Dark)";
+        return settings_.dark_mode ? L"切換淺色主題" : L"切換深色主題";
     }
 
     icons::IconId toolbar_icon_for_item(const ToolbarItem& item) const noexcept {
@@ -3219,10 +3300,31 @@ class MainWindow {
             dark ? RGB(0x5C, 0x63, 0x70) : RGB(0xB4, 0xBA, 0xC2);
         const int corner = std::max(4, dpi_scale(6));
         const int count = static_cast<int>(std::size(kToolbarItems));
+        const int first_hidden = toolbar_first_hidden();
+        if (first_hidden >= 0) {
+            const RECT cr = toolbar_item_rect(kToolbarChevron);
+            if (toolbar_hover_idx_ == kToolbarChevron) {
+                GdiObjectGuard fill_brush(::CreateSolidBrush(hover_col));
+                GdiObjectGuard edge_pen(::CreatePen(PS_SOLID, 1, hairline_col));
+                HGDIOBJ old_b = ::SelectObject(mem_dc, fill_brush.get());
+                HGDIOBJ old_p = ::SelectObject(mem_dc, edge_pen.get());
+                ::RoundRect(mem_dc, cr.left, cr.top, cr.right, cr.bottom, corner, corner);
+                ::SelectObject(mem_dc, old_p);
+                ::SelectObject(mem_dc, old_b);
+            }
+            HGDIOBJ old_f = ::SelectObject(mem_dc, ui_font_ != nullptr
+                                                       ? static_cast<HGDIOBJ>(ui_font_)
+                                                       : ::GetStockObject(DEFAULT_GUI_FONT));
+            ::SetBkMode(mem_dc, TRANSPARENT);
+            ::SetTextColor(mem_dc, dark ? RGB(0xE6, 0xED, 0xF3) : RGB(0x30, 0x30, 0x30));
+            RECT tr = cr;
+            ::DrawTextW(mem_dc, L"»", 1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            ::SelectObject(mem_dc, old_f);
+        }
         for (int i = 0; i < count; ++i) {
             const auto& item = kToolbarItems[i];
             const RECT item_rc = toolbar_item_rect(i);
-            if (item_rc.right > w) {
+            if (first_hidden >= 0 && i >= first_hidden) {
                 break;
             }
             if (item.is_separator) {
@@ -9960,6 +10062,10 @@ class MainWindow {
                     const int hit = self->hit_test_toolbar_button(x, y);
                     self->toolbar_hover_idx_ = hit;
                     ::InvalidateRect(hwnd, nullptr, FALSE);
+                    if (hit == pressed && pressed == kToolbarChevron) {
+                        self->show_toolbar_overflow_menu();
+                        return 0;
+                    }
                     if (hit == pressed && pressed < static_cast<int>(std::size(kToolbarItems)) &&
                         !kToolbarItems[pressed].is_separator) {
                         UINT cmd = kToolbarItems[pressed].cmd;
