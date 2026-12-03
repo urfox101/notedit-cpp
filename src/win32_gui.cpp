@@ -2090,9 +2090,9 @@ class MainWindow {
         menu_add(s, kCmdSearchToggleRegex, L"使用規則運算式搜尋 (Regex)");
         menu_add(s, kCmdSearchToggleExtended, L"延伸模式 (\\n \\r \\t \\0 \\x...)");
         menu_add(s, kCmdSearchToggleDotNl, L". 可比對換行字元");
-        menu_add(s, kCmdSearchReplaceInSel, L"在選取範圍內全部取代");
-        menu_add(s, kCmdSearchFindAllCurrent, L"在目前文件中尋找全部");
-        menu_add(s, kCmdSearchFindAllOpen, L"在所有已開啟的文件中尋找全部");
+        menu_add(s, kCmdSearchReplaceInSel, L"在選取範圍中全部取代");
+        menu_add(s, kCmdSearchFindAllCurrent, L"在目前文件中全部尋找");
+        menu_add(s, kCmdSearchFindAllOpen, L"在所有開啟的文件中全部尋找");
         menu_sep(s);
         menu_add(s, kCmdSearchGotoLine, L"到(&G)...\tCtrl+G");
         menu_add(s, kCmdSearchGotoBracket, L"到對應括號(&M)\tCtrl+B");
@@ -3694,6 +3694,7 @@ class MainWindow {
     static DWORD WINAPI fif_worker_proc(LPVOID raw) {
         std::unique_ptr<FifWorkerArg> arg(static_cast<FifWorkerArg*>(raw));
         FifAsyncResult res;
+        res.needle = arg->params.needle;
         try {
             const auto q = search::compile(
                 arg->params.needle, search::SearchOptions{false, false, arg->params.use_regex});
@@ -3772,14 +3773,32 @@ class MainWindow {
         }
         fif_hit_tab_.assign(fif_hits_.size(), -1);
         fif_hit_len_.assign(fif_hits_.size(), 0);
-        for (std::size_t i = 0; i < fif_hits_.size(); ++i) {
-            const auto& h = fif_hits_[i];
-            const std::wstring row = h.path.wstring() + L":" + std::to_wstring(h.line) + L":" +
-                                     std::to_wstring(h.col) + L"  " + to_wide(h.preview);
+        // Notepad++ layout: header, one row per file, indented `行 n: text` rows per hit.
+        const auto add_row = [this](const std::wstring& row, LPARAM data) {
             const LRESULT at =
                 ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
-            ::SendMessageW(bottom_hwnd_, LB_SETITEMDATA, static_cast<WPARAM>(at),
-                           static_cast<LPARAM>(i + 1));
+            ::SendMessageW(bottom_hwnd_, LB_SETITEMDATA, static_cast<WPARAM>(at), data);
+        };
+        std::size_t files = 0;
+        for (std::size_t i = 0; i < fif_hits_.size(); ++i) {
+            if (i == 0 || fif_hits_[i].path != fif_hits_[i - 1].path) {
+                ++files;
+            }
+        }
+        add_row(L"搜尋 \"" + to_wide(res.needle) + L"\" (在 " + std::to_wstring(files) +
+                    L" 個檔案中找到 " + std::to_wstring(fif_hits_.size()) + L" 個結果)",
+                0);
+        for (std::size_t i = 0; i < fif_hits_.size(); ++i) {
+            const auto& h = fif_hits_[i];
+            if (i == 0 || h.path != fif_hits_[i - 1].path) {
+                std::size_t n = 0;
+                for (std::size_t j = i; j < fif_hits_.size() && fif_hits_[j].path == h.path; ++j) {
+                    ++n;
+                }
+                add_row(L"  " + h.path.wstring() + L" (" + std::to_wstring(n) + L" 個結果)", 0);
+            }
+            add_row(L"    行 " + std::to_wstring(h.line) + L": " + to_wide(h.preview),
+                    static_cast<LPARAM>(i + 1));
         }
     }
 
@@ -6541,7 +6560,7 @@ class MainWindow {
             ++files;
             total += hits.size();
             const std::wstring name = t.path.empty() ? t.tab_title() : t.path.wstring();
-            rows.push_back({L"  " + name + L" (" + std::to_wstring(hits.size()) + L" 個符合)", 0});
+            rows.push_back({L"  " + name + L" (" + std::to_wstring(hits.size()) + L" 個結果)", 0});
             for (const auto& h : hits) {
                 const std::size_t c0 = utf8::byte_to_char(text, h.start);
                 const std::size_t c1 = utf8::byte_to_char(text, h.end);
@@ -6553,14 +6572,15 @@ class MainWindow {
                 fif_hits_.push_back(fh);
                 fif_hit_tab_.push_back(static_cast<int>(ti));
                 fif_hit_len_.push_back(c1 - c0);
-                rows.push_back({L"\t第 " + std::to_wstring(line + 1) + L" 行: " +
+                rows.push_back({L"    行 " + std::to_wstring(line + 1) + L": " +
                                     to_wide(t.buffer.line_text(line)),
                                 static_cast<LPARAM>(fif_hits_.size())});
             }
         }
         ::SendMessageW(bottom_hwnd_, LB_RESETCONTENT, 0, 0);
-        const std::wstring header = L"搜尋 \"" + to_wide(pattern) + L"\" (" + std::to_wstring(total) +
-                                    L" 個符合，共 " + std::to_wstring(files) + L" 個文件)";
+        const std::wstring header = L"搜尋 \"" + to_wide(pattern) + L"\" (在 " +
+                                    std::to_wstring(files) + L" 個檔案中找到 " +
+                                    std::to_wstring(total) + L" 個結果)";
         ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(header.c_str()));
         for (const auto& r : rows) {
             const LRESULT at = ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0,
@@ -11267,6 +11287,7 @@ class MainWindow {
 
     struct FifAsyncResult {
         bool is_replace{false};
+        std::string needle{};
         std::vector<search::FileHit> hits{};
         search::ReplaceInFilesReport report{};
         std::string error{};
