@@ -29,6 +29,32 @@ struct Settings {
     std::vector<std::string> run_history{};
     /// Saved macros, each encoded as "<name>\t<steps>".
     std::vector<std::string> macros{};
+    /// Editor theme index: 0 Notepad++ 預設, 1 Notepad++ 深色, 2 GitHub Light, 3 One Dark.
+    int editor_theme{0};
+    bool show_doc_map{false};
+    // Editor view options (mirrors editor::EditorViewOptions; JSON keys "view_*").
+    bool view_show_whitespace{false};
+    bool view_show_eol{false};
+    bool view_show_indent_guides{true};
+    bool view_show_wrap_symbol{false};
+    bool view_show_bookmark_margin{true};
+    bool view_show_fold_margin{true};
+    bool view_highlight_current_line{true};
+    bool view_smart_highlight{true};
+    bool view_brace_highlight{true};
+    int view_edge_column{0};
+    int view_caret_width{1};
+    bool view_overwrite_caret_underline{false};
+    int view_auto_indent{1};
+    bool view_auto_close_brackets{false};
+    bool view_auto_close_quotes{false};
+    bool view_smart_home{true};
+    bool view_scroll_beyond_last_line{false};
+    bool view_tab_inserts_spaces{false};
+    bool view_multi_edit{true};
+    /// Row height multiplier (EditorViewOptions::line_spacing). The legacy "line_spacing"
+    /// key is still parsed into `line_spacing` but no longer drives the editor.
+    double view_line_spacing{1.0};
 
     /// Serializes settings to formatted JSON.
     std::string to_json() const;

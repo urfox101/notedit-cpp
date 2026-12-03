@@ -8,6 +8,7 @@
 #include "notedit/buffer.hpp"
 #include "notedit/file_io.hpp"
 #include "notedit/fmt.hpp"
+#include "notedit/hash.hpp"
 #include "notedit/hex.hpp"
 #include "notedit/highlight.hpp"
 #include "notedit/preview.hpp"
@@ -330,6 +331,16 @@ enum Cmd : UINT {
     kCmdWinDocBase = 6200,    // + tab index (window menu document list)
     kCmdMacroBase = 6500,     // + index into settings_.macros
     kCmdDynamicEnd = 6600,
+    kCmdFoldLevelBase = 6600,    // + level 1..8 (摺疊層級)
+    kCmdUnfoldLevelBase = 6610,  // + level 1..8 (展開層級)
+    kCmdMarkClearBase = 6620,    // + style 1..5 (清除第 N 種樣式)
+    kCmdMarkNextBase = 6630,     // + style 0..5 (0 = any)
+    kCmdMarkPrevBase = 6640,     // + style 0..5
+    kCmdThemeBase = 6650,        // + editor theme index
+    kCmdEditShowHiddenLines = 6700,
+    kCmdViewToggleFold,
+    kCmdChevron,
+    kCmdMacroToggle,  // Ctrl+Shift+R: start or stop recording (not in a menu, never greyed)
 };
 
 constexpr std::size_t kMaxRecentFiles = 20;
@@ -588,6 +599,251 @@ struct DocumentTab {
     }
 };
 
+bool copy_wide_to_clipboard(HWND owner, const std::wstring& text) {
+    if (::OpenClipboard(owner) == FALSE) {
+        return false;
+    }
+    ::EmptyClipboard();
+    const std::size_t bytes = (text.size() + 1) * sizeof(wchar_t);
+    HGLOBAL mem = ::GlobalAlloc(GMEM_MOVEABLE, bytes);
+    bool ok = false;
+    if (mem != nullptr) {
+        if (void* p = ::GlobalLock(mem); p != nullptr) {
+            std::memcpy(p, text.c_str(), bytes);
+            ::GlobalUnlock(mem);
+            ok = ::SetClipboardData(CF_UNICODETEXT, mem) != nullptr;
+        }
+        if (!ok) {
+            ::GlobalFree(mem);
+        }
+    }
+    ::CloseClipboard();
+    return ok;
+}
+
+/// 工具 → MD5/SHA-1/SHA-256/SHA-512 → 產生… / 從檔案產生…
+/// Text mode: input box (pre-filled with the selection) -> digest, optional 逐行處理.
+/// File mode: 選擇檔案… picks files and lists "digest  path" lines.
+void show_hash_dialog(HWND parent, hash::Algorithm algo, const std::wstring& initial,
+                      bool file_mode) {
+    struct HashDlg {
+        hash::Algorithm algo{};
+        bool file_mode{false};
+        HWND input{nullptr};
+        HWND per_line{nullptr};
+        HWND output{nullptr};
+        bool done{false};
+    };
+    constexpr WORD kIdInput = 101;
+    constexpr WORD kIdPerLine = 102;
+    constexpr WORD kIdCopy = 103;
+    constexpr WORD kIdPick = 104;
+    HashDlg st;
+    st.algo = algo;
+    st.file_mode = file_mode;
+
+    static const auto recompute = [](HashDlg& d) {
+        const int len = ::GetWindowTextLengthW(d.input);
+        std::wstring in(static_cast<std::size_t>(len) + 1, L'\0');
+        ::GetWindowTextW(d.input, in.data(), len + 1);
+        in.resize(static_cast<std::size_t>(len));
+        std::wstring out;
+        if (::SendMessageW(d.per_line, BM_GETCHECK, 0, 0) == BST_CHECKED) {
+            std::size_t p = 0;
+            while (p <= in.size()) {
+                std::size_t nl = in.find(L"\r\n", p);
+                const std::wstring line = in.substr(p, nl == std::wstring::npos ? nl : nl - p);
+                if (!line.empty()) {
+                    out += to_wide(hash::hex_digest(d.algo, std::string_view(to_utf8(line))));
+                }
+                out += L"\r\n";
+                if (nl == std::wstring::npos) {
+                    break;
+                }
+                p = nl + 2;
+            }
+        } else {
+            out = to_wide(hash::hex_digest(d.algo, std::string_view(to_utf8(in))));
+        }
+        ::SetWindowTextW(d.output, out.c_str());
+    };
+    static const auto pick_files = [](HWND owner, HashDlg& d) {
+        std::wstring buf(32768, L'\0');
+        OPENFILENAMEW ofn{};
+        ofn.lStructSize = sizeof(ofn);
+        ofn.hwndOwner = owner;
+        ofn.lpstrFilter = L"所有檔案 (*.*)\0*.*\0";
+        ofn.lpstrFile = buf.data();
+        ofn.nMaxFile = static_cast<DWORD>(buf.size());
+        ofn.Flags = OFN_FILEMUSTEXIST | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+        if (::GetOpenFileNameW(&ofn) == FALSE) {
+            return;
+        }
+        std::vector<std::filesystem::path> files;
+        const std::wstring first(buf.c_str());
+        const wchar_t* p = buf.c_str() + first.size() + 1;
+        if (*p == L'\0') {
+            files.emplace_back(first);
+        } else {
+            while (*p != L'\0') {
+                const std::wstring name(p);
+                files.push_back(std::filesystem::path(first) / name);
+                p += name.size() + 1;
+            }
+        }
+        std::wstring list;
+        std::wstring out;
+        ::SetCursor(::LoadCursorW(nullptr, IDC_WAIT));
+        for (const auto& f : files) {
+            list += f.wstring() + L"\r\n";
+            try {
+                out += to_wide(hash::hex_digest_file(d.algo, f)) + L"  " + f.filename().wstring();
+            } catch (const std::exception& e) {
+                out += L"(無法讀取: " + to_wide(e.what()) + L")  " + f.filename().wstring();
+            }
+            out += L"\r\n";
+        }
+        ::SetWindowTextW(d.input, list.c_str());
+        ::SetWindowTextW(d.output, out.c_str());
+    };
+
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = [](HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) -> LRESULT {
+        auto* d = reinterpret_cast<HashDlg*>(::GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        if (msg == WM_NCCREATE) {
+            d = static_cast<HashDlg*>(reinterpret_cast<const CREATESTRUCTW*>(lp)->lpCreateParams);
+            ::SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(d));
+        }
+        if (d != nullptr && msg == WM_COMMAND) {
+            const WORD id = LOWORD(wp);
+            if (id == kIdInput && HIWORD(wp) == EN_CHANGE && !d->file_mode) {
+                recompute(*d);
+            } else if (id == kIdPerLine) {
+                recompute(*d);
+            } else if (id == kIdPick) {
+                pick_files(hwnd, *d);
+            } else if (id == kIdCopy) {
+                const int len = ::GetWindowTextLengthW(d->output);
+                std::wstring s(static_cast<std::size_t>(len) + 1, L'\0');
+                ::GetWindowTextW(d->output, s.data(), len + 1);
+                s.resize(static_cast<std::size_t>(len));
+                while (!s.empty() && (s.back() == L'\n' || s.back() == L'\r')) {
+                    s.pop_back();
+                }
+                copy_wide_to_clipboard(hwnd, s);
+            } else if (id == IDCANCEL) {
+                ::DestroyWindow(hwnd);
+            }
+            return 0;
+        }
+        if (msg == WM_CLOSE) {
+            ::DestroyWindow(hwnd);
+            return 0;
+        }
+        if (msg == WM_DESTROY && d != nullptr) {
+            d->done = true;
+        }
+        return ::DefWindowProcW(hwnd, msg, wp, lp);
+    };
+    wc.hInstance = ::GetModuleHandleW(nullptr);
+    wc.hCursor = ::LoadCursorW(nullptr, IDC_ARROW);
+    wc.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_BTNFACE + 1);
+    wc.lpszClassName = L"NotEditHashDlg";
+    ::RegisterClassExW(&wc);
+
+    const UINT dpi = ::GetDpiForWindow(parent);
+    const auto S = [dpi](int v) { return ::MulDiv(v, static_cast<int>(dpi == 0 ? 96 : dpi), 96); };
+    RECT prc{};
+    ::GetWindowRect(parent, &prc);
+    const int w = S(620);
+    const int h = S(440);
+    const int x = prc.left + (prc.right - prc.left - w) / 2;
+    const int y = prc.top + (prc.bottom - prc.top - h) / 2;
+    const std::wstring name = to_wide(hash::algorithm_name(algo));
+    const std::wstring title = name + (file_mode ? L" - 從檔案產生" : L" - 產生");
+    HWND dlg = ::CreateWindowExW(WS_EX_DLGMODALFRAME, L"NotEditHashDlg", title.c_str(),
+                                 WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_VISIBLE, x, y, w, h,
+                                 parent, nullptr, wc.hInstance, &st);
+    if (dlg == nullptr) {
+        return;
+    }
+    NONCLIENTMETRICSW ncm{};
+    ncm.cbSize = sizeof(ncm);
+    ::SystemParametersInfoForDpi(SPI_GETNONCLIENTMETRICS, sizeof(ncm), &ncm, 0, dpi);
+    HFONT font = ::CreateFontIndirectW(&ncm.lfMessageFont);
+    HFONT mono = ::CreateFontW(-S(13), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                               OUT_DEFAULT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY,
+                               FIXED_PITCH | FF_MODERN, L"Consolas");
+    RECT cr{};
+    ::GetClientRect(dlg, &cr);
+    const int m = S(12);
+    const int cw = cr.right - 2 * m;
+    std::vector<HWND> ctrls;
+    const auto mk = [&](const wchar_t* cls, const wchar_t* text, DWORD style, DWORD ex, int cx,
+                        int cy, int ww, int hh, WORD id) {
+        HWND c = ::CreateWindowExW(ex, cls, text, WS_CHILD | WS_VISIBLE | style, cx, cy, ww, hh, dlg,
+                                   reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)), wc.hInstance,
+                                   nullptr);
+        ::SendMessageW(c, WM_SETFONT, reinterpret_cast<WPARAM>(font), TRUE);
+        ctrls.push_back(c);
+        return c;
+    };
+    int cy = m;
+    if (file_mode) {
+        mk(L"BUTTON", L"選擇檔案(&F)...", WS_TABSTOP | BS_PUSHBUTTON, 0, m, cy, S(130), S(26), kIdPick);
+        cy += S(34);
+    }
+    mk(L"STATIC", file_mode ? L"檔案：" : L"要計算的文字：", 0, 0, m, cy, cw, S(18), 0);
+    cy += S(20);
+    const int in_h = S(120);
+    st.input = mk(L"EDIT", initial.c_str(),
+                  WS_TABSTOP | WS_VSCROLL | ES_MULTILINE | ES_AUTOVSCROLL | ES_WANTRETURN |
+                      (file_mode ? ES_READONLY : 0U),
+                  WS_EX_CLIENTEDGE, m, cy, cw, file_mode ? S(80) : in_h, kIdInput);
+    cy += (file_mode ? S(80) : in_h) + S(6);
+    st.per_line = mk(L"BUTTON", L"逐行處理(&L)", WS_TABSTOP | BS_AUTOCHECKBOX, 0, m, cy, S(200), S(22),
+                     kIdPerLine);
+    if (file_mode) {
+        ::ShowWindow(st.per_line, SW_HIDE);
+    }
+    cy += S(28);
+    mk(L"STATIC", L"雜湊值：", 0, 0, m, cy, cw, S(18), 0);
+    cy += S(20);
+    const int btn_h = S(28);
+    const int out_h = cr.bottom - cy - btn_h - 2 * m;
+    st.output = mk(L"EDIT", L"", WS_TABSTOP | WS_VSCROLL | WS_HSCROLL | ES_MULTILINE | ES_READONLY,
+                   WS_EX_CLIENTEDGE, m, cy, cw, out_h, 0);
+    ::SendMessageW(st.output, WM_SETFONT, reinterpret_cast<WPARAM>(mono), TRUE);
+    const int by = cr.bottom - m - btn_h;
+    mk(L"BUTTON", L"複製(&C)", WS_TABSTOP | BS_PUSHBUTTON, 0, cr.right - m - S(190), by, S(90),
+       btn_h, kIdCopy);
+    mk(L"BUTTON", L"關閉", WS_TABSTOP | BS_DEFPUSHBUTTON, 0, cr.right - m - S(90), by, S(90), btn_h,
+       IDCANCEL);
+    if (!file_mode) {
+        recompute(st);
+    }
+    ::EnableWindow(parent, FALSE);
+    ::SetFocus(file_mode ? ctrls.front() : st.input);
+    MSG msg{};
+    while (!st.done && ::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+        if (msg.message == WM_KEYDOWN && msg.wParam == VK_ESCAPE) {
+            ::DestroyWindow(dlg);
+            continue;
+        }
+        if (::IsDialogMessageW(dlg, &msg) == FALSE) {
+            ::TranslateMessage(&msg);
+            ::DispatchMessageW(&msg);
+        }
+    }
+    ::EnableWindow(parent, TRUE);
+    ::SetActiveWindow(parent);
+    ::DeleteObject(font);
+    ::DeleteObject(mono);
+    if (msg.message == WM_QUIT) {
+        ::PostQuitMessage(static_cast<int>(msg.wParam));
+    }
+}
 std::optional<std::wstring> prompt_text_input(HWND parent, const std::wstring& title,
                                               const std::wstring& label,
                                               const std::wstring& initial) {
@@ -1256,11 +1512,29 @@ class MainWindow {
             0, L"NotEditCanvas", L"", WS_CHILD | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP, 0, 0, 0, 0,
             hwnd_, reinterpret_cast<HMENU>(kIdCanvasRight), hinst_, this);
 
+        create_doc_map();
+        // Exact split-view scroll sync + document map viewport, driven by the editor.
+        set_scroll_hook([this](HWND) {
+            apply_scroll_sync();
+            refresh_doc_map();
+        });
+        load_view_options_from_settings();
+        {
+            // Old settings without editor_theme: derive the family from dark_mode.
+            int theme = std::clamp(settings_.editor_theme, 0, editor_theme_count() - 1);
+            if (editor::theme_at(theme).colors.is_dark != settings_.dark_mode) {
+                theme = settings_.dark_mode ? editor::theme_at(theme).dark_variant : 0;
+            }
+            set_editor_theme(theme);
+            settings_.editor_theme = theme;
+            settings_.dark_mode = editor::theme_at(theme).colors.is_dark;
+        }
+
         restore_session_and_recovery(initial_files);
 
         rebuild_fonts();
-        apply_dark_titlebar();
-        update_toolbar_theme_tooltip();
+        apply_view_options();
+        apply_frame_colors();
 
         if (tabs_.empty()) {
             add_new_tab();
@@ -1312,19 +1586,12 @@ class MainWindow {
                 ::TranslateAcceleratorW(hwnd_, accel, &msg) != 0) {
                 continue;
             }
-            if (is_blocked_by_read_only(msg)) {
-                ::MessageBeep(MB_ICONWARNING);
-                continue;
-            }
             macro_observe(msg);
             ::TranslateMessage(&msg);
             ::DispatchMessageW(&msg);
             if (msg.message == WM_KEYUP || msg.message == WM_LBUTTONUP ||
-                msg.message == WM_MOUSEWHEEL || msg.message == WM_KEYDOWN) {
-                if (msg.message != WM_KEYDOWN) {
-                    refresh_frame_light();
-                }
-                apply_scroll_sync();
+                msg.message == WM_MOUSEWHEEL) {
+                refresh_frame_light();
             }
         }
         if (accel != nullptr) {
@@ -1337,6 +1604,7 @@ class MainWindow {
     /// Cheap refresh after editor input: toolbar enable state, tab save-state marks, title.
     void refresh_frame_light() {
         invalidate_toolbar();
+        refresh_doc_map();
         if (tab_hwnd_ != nullptr) {
             ::InvalidateRect(tab_hwnd_, nullptr, FALSE);
         }
@@ -1366,25 +1634,6 @@ class MainWindow {
         if (m != menu_bar_) {
             apply_menu_state(m);
         }
-    }
-
-    /// Swallows editing keystrokes aimed at a canvas whose document is 設為唯讀.
-    bool is_blocked_by_read_only(const MSG& msg) const {
-        if (tabs_.empty() || (msg.hwnd != canvas_left_ && msg.hwnd != canvas_right_)) {
-            return false;
-        }
-        const int pane = msg.hwnd == canvas_right_ ? 1 : 0;
-        if (!tabs_[tab_index_for_pane(pane)].read_only) {
-            return false;
-        }
-        if (msg.message == WM_CHAR) {
-            return true;
-        }
-        if (msg.message == WM_KEYDOWN) {
-            return msg.wParam == VK_BACK || msg.wParam == VK_DELETE || msg.wParam == VK_RETURN ||
-                   msg.wParam == VK_TAB;
-        }
-        return false;
     }
 
     ~MainWindow() noexcept {
@@ -1651,6 +1900,29 @@ class MainWindow {
         return sub;
     }
 
+    /// Notepad++ 樣式標記 / 清除樣式標記 / 跳到下一個・上一個樣式 submenus.
+    static void append_style_menus(HMENU parent) {
+        HMENU mark = menu_sub(parent, L"樣式標記");
+        HMENU clear = menu_sub(parent, L"清除樣式標記");
+        HMENU next = menu_sub(parent, L"跳到下一個樣式標記");
+        HMENU prev = menu_sub(parent, L"跳到上一個樣式標記");
+        for (UINT s = 1; s <= 5; ++s) {
+            const std::wstring lbl = L"使用第 " + std::to_wstring(s) + L" 種樣式";
+            menu_add(mark, kCmdEditStyle1 + (s - 1), lbl.c_str());
+            const std::wstring cl = L"清除第 " + std::to_wstring(s) + L" 種樣式";
+            menu_add(clear, kCmdMarkClearBase + s, cl.c_str());
+            const std::wstring nl = L"第 " + std::to_wstring(s) + L" 種樣式";
+            menu_add(next, kCmdMarkNextBase + s, nl.c_str());
+            menu_add(prev, kCmdMarkPrevBase + s, nl.c_str());
+        }
+        menu_sep(clear);
+        menu_add(clear, kCmdEditClearStyles, L"清除所有樣式");
+        menu_sep(next);
+        menu_add(next, kCmdMarkNextBase, L"任何樣式");
+        menu_sep(prev);
+        menu_add(prev, kCmdMarkPrevBase, L"任何樣式");
+    }
+
     HMENU build_menu() {
         HMENU bar = ::CreateMenu();
 
@@ -1781,6 +2053,7 @@ class MainWindow {
         menu_add(s, kCmdSearchMark, L"標記(&K)...");
         menu_add(s, kCmdSearchMarkAll, L"全部標記");
         menu_add(s, kCmdSearchCount, L"計數");
+        append_style_menus(s);
         menu_sep(s);
         HMENU s_bm = menu_sub(s, L"書籤");
         menu_add(s_bm, kCmdBookmarkToggle, L"切換書籤\tCtrl+F2");
@@ -1823,7 +2096,18 @@ class MainWindow {
         menu_add(v, kCmdViewUnfoldAll, L"展開全部\tAlt+Shift+0");
         menu_add(v, kCmdViewFoldCurrent, L"摺疊目前層級\tCtrl+Alt+F");
         menu_add(v, kCmdViewUnfoldCurrent, L"展開目前層級\tCtrl+Alt+Shift+F");
+        menu_add(v, kCmdViewToggleFold, L"切換目前摺疊");
+        HMENU v_fold = menu_sub(v, L"摺疊層級");
+        HMENU v_unfold = menu_sub(v, L"展開層級");
+        for (UINT lvl = 1; lvl <= 8; ++lvl) {
+            const std::wstring lbl = std::to_wstring(lvl) + L"\tAlt+" + std::to_wstring(lvl);
+            menu_add(v_fold, kCmdFoldLevelBase + lvl, lbl.c_str());
+            const std::wstring ulbl =
+                std::to_wstring(lvl) + L"\tAlt+Shift+" + std::to_wstring(lvl);
+            menu_add(v_unfold, kCmdUnfoldLevelBase + lvl, ulbl.c_str());
+        }
         menu_add(v, kCmdEditHideLines, L"隱藏行\tAlt+H");
+        menu_add(v, kCmdEditShowHiddenLines, L"顯示所有隱藏行");
         menu_sep(v);
         menu_add(v, kCmdViewSummary, L"摘要...");
         menu_sep(v);
@@ -1879,11 +2163,10 @@ class MainWindow {
         HMENU t = menu_sub(bar, L"設定(&T)");
         menu_add(t, kCmdSetPrefs, L"偏好設定(&P)...");
         HMENU t_theme = menu_sub(t, L"佈景主題");
-        menu_add(t_theme, kCmdThemeNppDefault, L"Notepad++ 預設");
-        menu_add(t_theme, kCmdThemeNppDark, L"Notepad++ 深色");
-        menu_add(t_theme, kCmdThemeGithubLight, L"GitHub Light");
-        menu_add(t_theme, kCmdThemeOneDark, L"One Dark");
-        menu_add(t, kCmdViewDark, L"深色模式 (One Dark)");
+        for (int i = 0; i < editor_theme_count(); ++i) {
+            menu_add(t_theme, kCmdThemeBase + static_cast<UINT>(i), editor_theme_name(i));
+        }
+        menu_add(t, kCmdViewDark, L"深色模式");
         menu_add(t, kCmdSetShortcuts, L"快捷鍵對應表(&S)...");
         menu_sep(t);
         menu_add(t, kCmdToolsInstallShell, L"安裝檔案總管右鍵選單");
@@ -2009,12 +2292,6 @@ class MainWindow {
     /// Commands that exist in the menu but are implemented by another module in pass 2.
     static bool is_pass2_stub(UINT id) noexcept {
         switch (id) {
-        case kCmdEditStyle1:
-        case kCmdEditStyle2:
-        case kCmdEditStyle3:
-        case kCmdEditStyle4:
-        case kCmdEditStyle5:
-        case kCmdEditClearStyles:
         case kCmdEditUpper:
         case kCmdEditLower:
         case kCmdEditProperCase:
@@ -2025,50 +2302,18 @@ class MainWindow {
         case kCmdEditBlockUncomment:
         case kCmdEditAutoComplete:
         case kCmdEditColumnEditor:
-        case kCmdEditColumnModeHelp:
-        case kCmdEditMoveLineUp:
-        case kCmdEditMoveLineDown:
         case kCmdEditSplitLines:
         case kCmdEditBlankAbove:
         case kCmdEditBlankBelow:
-        case kCmdEditIndent:
-        case kCmdEditOutdent:
-        case kCmdEditHideLines:
         case kCmdEditSortCiAsc:
         case kCmdEditSortLenAsc:
         case kCmdSearchMark:
         case kCmdSearchMarkAll:
         case kCmdSearchCount:
         case kCmdViewSummary:
-        case kCmdViewShowWs:
-        case kCmdViewShowEol:
-        case kCmdViewShowAll:
-        case kCmdViewShowIndent:
-        case kCmdViewShowWrapSym:
-        case kCmdViewFoldAll:
-        case kCmdViewUnfoldAll:
-        case kCmdViewFoldCurrent:
-        case kCmdViewUnfoldCurrent:
-        case kCmdViewDocMap:
-        case kCmdHashMd5Gen:
-        case kCmdHashMd5File:
-        case kCmdHashMd5Copy:
-        case kCmdHashSha1Gen:
-        case kCmdHashSha1File:
-        case kCmdHashSha1Copy:
-        case kCmdHashSha256Gen:
-        case kCmdHashSha256File:
-        case kCmdHashSha256Copy:
-        case kCmdHashSha512Gen:
-        case kCmdHashSha512File:
-        case kCmdHashSha512Copy:
         case kCmdWinWindows:
         case kCmdSetPrefs:
         case kCmdSetShortcuts:
-        case kCmdThemeNppDefault:
-        case kCmdThemeNppDark:
-        case kCmdThemeGithubLight:
-        case kCmdThemeOneDark:
         case kCmdEncAnsi: // file_io has no ANSI (system code page) codec yet
             return true;
         default:
@@ -2227,8 +2472,24 @@ class MainWindow {
         if (id >= kCmdWinDocBase && id < kCmdWinDocBase + kMaxWindowMenuDocs) {
             return radio(id - kCmdWinDocBase == tab_index_for_pane(active_pane_));
         }
+        if (id >= kCmdThemeBase && id < kCmdThemeBase + 16U) {
+            return radio(static_cast<int>(id - kCmdThemeBase) == editor_theme_);
+        }
+        const auto& vo = view_opts_;
         using file_io::Encoding;
         switch (id) {
+        case kCmdViewShowWs:
+            return check(vo.show_whitespace);
+        case kCmdViewShowEol:
+            return check(vo.show_eol);
+        case kCmdViewShowAll:
+            return check(vo.show_whitespace && vo.show_eol);
+        case kCmdViewShowIndent:
+            return check(vo.show_indent_guides);
+        case kCmdViewShowWrapSym:
+            return check(vo.show_wrap_symbol);
+        case kCmdViewDocMap:
+            return check(settings_.show_doc_map);
         case kCmdEncAsUtf8:
             return radio(tab.encoding == Encoding::Utf8);
         case kCmdEncAsUtf8Bom:
@@ -2399,7 +2660,7 @@ class MainWindow {
             {FALT | FVIRTKEY, VK_F7, kCmdToolsDiffNext},
             {FALT | FSHIFT | FVIRTKEY, VK_F7, kCmdToolsDiffPrev},
             {FCONTROL | FSHIFT | FVIRTKEY, 'A', kCmdToolsAiAssistant},
-            {FCONTROL | FSHIFT | FVIRTKEY, 'R', kCmdMacroRecord},
+            {FCONTROL | FSHIFT | FVIRTKEY, 'R', kCmdMacroToggle},
             {FCONTROL | FSHIFT | FVIRTKEY, 'P', kCmdMacroPlay},
             {FVIRTKEY, VK_F5, kCmdRunRun},
             {FCONTROL | FVIRTKEY, VK_TAB, kCmdNextDoc},
@@ -2772,8 +3033,82 @@ class MainWindow {
         return toolbar_shown() ? dpi_scale(settings_.toolbar_large ? 46 : 38) : 0;
     }
 
+    static constexpr int kToolbarChevron = 1000;
+
+    int toolbar_chevron_w() const noexcept { return dpi_scale(settings_.toolbar_large ? 22 : 16); }
+
+    /// Index of the first toolbar item that does not fit (the chevron shows it and the rest);
+    /// -1 when every item fits.
+    int toolbar_first_hidden() const noexcept {
+        if (toolbar_hwnd_ == nullptr) {
+            return -1;
+        }
+        RECT rc{};
+        ::GetClientRect(toolbar_hwnd_, &rc);
+        const int count = static_cast<int>(std::size(kToolbarItems));
+        if (count == 0 || toolbar_item_rect(count - 1).right <= rc.right) {
+            return -1;
+        }
+        const int limit = rc.right - toolbar_chevron_w() - dpi_scale(4);
+        for (int i = 0; i < count; ++i) {
+            if (toolbar_item_rect(i).right > limit) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /// » chevron: pops the hidden toolbar buttons up as a menu.
+    void show_toolbar_overflow_menu() {
+        const int first = toolbar_first_hidden();
+        if (first < 0) {
+            return;
+        }
+        HMENU m = ::CreatePopupMenu();
+        bool last_sep = true;
+        const int count = static_cast<int>(std::size(kToolbarItems));
+        for (int i = first; i < count; ++i) {
+            const auto& item = kToolbarItems[i];
+            if (item.is_separator) {
+                if (!last_sep) {
+                    ::AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
+                    last_sep = true;
+                }
+                continue;
+            }
+            const wchar_t* text = item.cmd == kCmdViewDark ? theme_tooltip_text() : item.tooltip;
+            UINT flags = MF_STRING;
+            if (!tabs_.empty() && !is_cmd_enabled(item.cmd)) {
+                flags |= MF_GRAYED;
+            }
+            if (is_toolbar_item_active(item)) {
+                flags |= MF_CHECKED;
+            }
+            ::AppendMenuW(m, flags, item.cmd, text);
+            last_sep = false;
+        }
+        const RECT cr = toolbar_item_rect(kToolbarChevron);
+        POINT pt{cr.right, cr.bottom};
+        ::ClientToScreen(toolbar_hwnd_, &pt);
+        const UINT id = static_cast<UINT>(::TrackPopupMenu(
+            m, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd_,
+            nullptr));
+        ::DestroyMenu(m);
+        if (id != 0) {
+            handle_command(id);
+        }
+    }
+
     RECT toolbar_item_rect(int target_idx) const noexcept {
         const bool large = settings_.toolbar_large;
+        if (target_idx == kToolbarChevron) {
+            RECT rc{};
+            ::GetClientRect(toolbar_hwnd_, &rc);
+            const int bh = dpi_scale(large ? 36 : 28);
+            const int by = (dpi_scale(large ? 46 : 38) - bh) / 2;
+            return RECT{rc.right - toolbar_chevron_w() - dpi_scale(2), by, rc.right - dpi_scale(2),
+                        by + bh};
+        }
         const int bar_h = dpi_scale(large ? 46 : 38);
         const int btn_w = dpi_scale(large ? 34 : 24);
         const int btn_h = dpi_scale(large ? 36 : 28);
@@ -2800,8 +3135,16 @@ class MainWindow {
     }
 
     int hit_test_toolbar_button(int x, int y) const noexcept {
-        const int count = static_cast<int>(std::size(kToolbarItems));
+        const int first_hidden = toolbar_first_hidden();
+        const int count =
+            first_hidden >= 0 ? first_hidden : static_cast<int>(std::size(kToolbarItems));
         const POINT pt{x, y};
+        if (first_hidden >= 0) {
+            const RECT cr = toolbar_item_rect(kToolbarChevron);
+            if (::PtInRect(&cr, pt) != 0) {
+                return kToolbarChevron;
+            }
+        }
         for (int i = 0; i < count; ++i) {
             if (kToolbarItems[i].is_separator) {
                 continue;
@@ -2815,8 +3158,7 @@ class MainWindow {
     }
 
     const wchar_t* theme_tooltip_text() const noexcept {
-        return settings_.dark_mode ? L"切換淺色主題 (GitHub Light)"
-                                   : L"切換深色主題 (One Dark)";
+        return settings_.dark_mode ? L"切換淺色主題" : L"切換深色主題";
     }
 
     icons::IconId toolbar_icon_for_item(const ToolbarItem& item) const noexcept {
@@ -2846,6 +3188,10 @@ class MainWindow {
             return sync_v_;
         case kCmdViewSyncH:
             return sync_h_;
+        case kCmdViewShowAll:
+        case kCmdViewShowIndent:
+        case kCmdViewDocMap:
+            return cmd_check_state(item.cmd) != 0;
         default:
             return false;
         }
@@ -2943,10 +3289,31 @@ class MainWindow {
             dark ? RGB(0x5C, 0x63, 0x70) : RGB(0xB4, 0xBA, 0xC2);
         const int corner = std::max(4, dpi_scale(6));
         const int count = static_cast<int>(std::size(kToolbarItems));
+        const int first_hidden = toolbar_first_hidden();
+        if (first_hidden >= 0) {
+            const RECT cr = toolbar_item_rect(kToolbarChevron);
+            if (toolbar_hover_idx_ == kToolbarChevron) {
+                GdiObjectGuard fill_brush(::CreateSolidBrush(hover_col));
+                GdiObjectGuard edge_pen(::CreatePen(PS_SOLID, 1, hairline_col));
+                HGDIOBJ old_b = ::SelectObject(mem_dc, fill_brush.get());
+                HGDIOBJ old_p = ::SelectObject(mem_dc, edge_pen.get());
+                ::RoundRect(mem_dc, cr.left, cr.top, cr.right, cr.bottom, corner, corner);
+                ::SelectObject(mem_dc, old_p);
+                ::SelectObject(mem_dc, old_b);
+            }
+            HGDIOBJ old_f = ::SelectObject(mem_dc, ui_font_ != nullptr
+                                                       ? static_cast<HGDIOBJ>(ui_font_)
+                                                       : ::GetStockObject(DEFAULT_GUI_FONT));
+            ::SetBkMode(mem_dc, TRANSPARENT);
+            ::SetTextColor(mem_dc, dark ? RGB(0xE6, 0xED, 0xF3) : RGB(0x30, 0x30, 0x30));
+            RECT tr = cr;
+            ::DrawTextW(mem_dc, L"»", 1, &tr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+            ::SelectObject(mem_dc, old_f);
+        }
         for (int i = 0; i < count; ++i) {
             const auto& item = kToolbarItems[i];
             const RECT item_rc = toolbar_item_rect(i);
-            if (item_rc.right > w) {
+            if (first_hidden >= 0 && i >= first_hidden) {
                 break;
             }
             if (item.is_separator) {
@@ -3019,6 +3386,8 @@ class MainWindow {
         update_scrollbars();
         invalidate_toolbar();
         invalidate_canvases();
+        ensure_active_tab_visible();
+        refresh_doc_map();
     }
 
     void layout_children() {
@@ -3040,7 +3409,17 @@ class MainWindow {
         const int bot_h = show_bottom_panel_ ? dpi_scale(170) : 0;
         const int total_h = std::max(0, static_cast<int>(rc.bottom) - content_top - sb_h - inc_h);
         const int editor_h = std::max(0, total_h - bot_h);
-        const int editor_w = std::max(0, static_cast<int>(rc.right) - side_w);
+        const int map_w = (settings_.show_doc_map && doc_map_.hwnd() != nullptr && !post_it_)
+                              ? dpi_scale(110)
+                              : 0;
+        const int editor_w = std::max(0, static_cast<int>(rc.right) - side_w - map_w);
+        if (doc_map_.hwnd() != nullptr) {
+            ::ShowWindow(doc_map_.hwnd(), map_w > 0 ? SW_SHOW : SW_HIDE);
+            if (map_w > 0) {
+                ::MoveWindow(doc_map_.hwnd(), side_w + editor_w, content_top, map_w, editor_h,
+                             TRUE);
+            }
+        }
 
         if (toolbar_hwnd_ != nullptr) {
             ::ShowWindow(toolbar_hwnd_, toolbar_h > 0 ? SW_SHOW : SW_HIDE);
@@ -3048,6 +3427,7 @@ class MainWindow {
         }
         ::ShowWindow(tab_hwnd_, tab_h > 0 ? SW_SHOW : SW_HIDE);
         ::MoveWindow(tab_hwnd_, 0, toolbar_h, rc.right, tab_h, TRUE);
+        ensure_active_tab_visible();
         if (inc_h > 0) {
             layout_incremental_bar(0, content_top + total_h, rc.right);
         }
@@ -3485,14 +3865,7 @@ class MainWindow {
         menu_add(m, kCmdEditSelectAll, L"全選");
         menu_add(m, kCmdEditBeginEndSelect, L"開始/結束選取");
         menu_sep(m);
-        HMENU style = menu_sub(m, L"樣式標記");
-        menu_add(style, kCmdEditStyle1, L"使用樣式 1");
-        menu_add(style, kCmdEditStyle2, L"使用樣式 2");
-        menu_add(style, kCmdEditStyle3, L"使用樣式 3");
-        menu_add(style, kCmdEditStyle4, L"使用樣式 4");
-        menu_add(style, kCmdEditStyle5, L"使用樣式 5");
-        menu_sep(style);
-        menu_add(style, kCmdEditClearStyles, L"清除所有樣式");
+        append_style_menus(m);
         menu_sep(m);
         menu_add(m, kCmdEditUpper, L"轉為大寫");
         menu_add(m, kCmdEditLower, L"轉為小寫");
@@ -3563,6 +3936,7 @@ class MainWindow {
 
     void save_settings_now() noexcept {
         try {
+            store_view_options_to_settings();
             std::error_code ec;
             std::filesystem::create_directories(recovery::default_config_dir(), ec);
             settings_.save(settings_path());
@@ -4331,7 +4705,8 @@ class MainWindow {
         auto it = tab.bookmarks.lower_bound(cur);
         const std::size_t line = (it == tab.bookmarks.begin()) ? *tab.bookmarks.rbegin() : *(--it);
         tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
-        tab.top_line = line > 3 ? (line - 3) : 0;
+        ensure_line_visible(tab, line);
+        ensure_caret_visible();
         sync_tabs_ui();
     }
 
@@ -4674,8 +5049,23 @@ class MainWindow {
     }
 
     static LRESULT CALLBACK inc_bar_wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
-        if (msg == WM_COMMAND) {
-            return ::SendMessageW(::GetParent(hwnd), WM_COMMAND, wp, lp);
+        if (msg == WM_COMMAND || msg == WM_CTLCOLOREDIT || msg == WM_CTLCOLORSTATIC ||
+            msg == WM_CTLCOLORBTN) {
+            const LRESULT r = ::SendMessageW(::GetParent(hwnd), msg, wp, lp);
+            if (msg == WM_COMMAND || r != 0) {
+                return r;
+            }
+        }
+        const auto* self =
+            reinterpret_cast<MainWindow*>(::GetWindowLongPtrW(::GetParent(hwnd), GWLP_USERDATA));
+        if (msg == WM_ERASEBKGND && self != nullptr && self->chrome().is_dark) {
+            const HBRUSH br = self->frame_bg_brush_;
+            if (br != nullptr) {
+                RECT rc{};
+                ::GetClientRect(hwnd, &rc);
+                ::FillRect(reinterpret_cast<HDC>(wp), &rc, br);
+                return 1;
+            }
         }
         return ::DefWindowProcW(hwnd, msg, wp, lp);
     }
@@ -4686,52 +5076,196 @@ class MainWindow {
         RECT close_rc{};
     };
 
-    std::vector<TabGeom> tab_bar_layout() const {
+    /// Natural (unclipped) widths of every tab.
+    std::vector<int> tab_natural_widths() const {
+        std::vector<int> widths;
+        HDC hdc = ::GetDC(tab_hwnd_);
+        HGDIOBJ old = ::SelectObject(hdc, ui_font_ != nullptr ? static_cast<HGDIOBJ>(ui_font_)
+                                                              : ::GetStockObject(DEFAULT_GUI_FONT));
+        for (const auto& t : tabs_) {
+            const std::wstring title = t.tab_title();
+            SIZE sz{};
+            ::GetTextExtentPoint32W(hdc, title.c_str(), static_cast<int>(title.size()), &sz);
+            widths.push_back(std::clamp(static_cast<int>(sz.cx) + dpi_scale(52), dpi_scale(70),
+                                        dpi_scale(260)));
+        }
+        ::SelectObject(hdc, old);
+        ::ReleaseDC(tab_hwnd_, hdc);
+        return widths;
+    }
+
+    int tab_button_w() const noexcept { return dpi_scale(18); }
+
+    /// Right-hand buttons: 0 = scroll left, 1 = scroll right, 2 = document list (▼).
+    RECT tab_button_rect(int which) const {
+        RECT rc{};
+        ::GetClientRect(tab_hwnd_, &rc);
+        const int bw = tab_button_w();
+        const int x = rc.right - bw * (3 - which);
+        return RECT{x, dpi_scale(3), x + bw, rc.bottom - 1};
+    }
+
+    int tab_button_at(int x, int y) const {
+        const POINT pt{x, y};
+        for (int i = tab_overflow_ ? 0 : 2; i < 3; ++i) {
+            const RECT r = tab_button_rect(i);
+            if (::PtInRect(&r, pt) != 0) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    /// Tab rectangles; tabs scrolled out of view get an empty rectangle.
+    std::vector<TabGeom> tab_bar_layout() {
         std::vector<TabGeom> out;
         if (tab_hwnd_ == nullptr) {
             return out;
         }
         RECT rc{};
         ::GetClientRect(tab_hwnd_, &rc);
-        HDC hdc = ::GetDC(tab_hwnd_);
-        HGDIOBJ old = ::SelectObject(hdc, ui_font_ != nullptr ? static_cast<HGDIOBJ>(ui_font_)
-                                                              : ::GetStockObject(DEFAULT_GUI_FONT));
-        std::vector<int> widths;
+        std::vector<int> widths = tab_natural_widths();
+        const int min_w = dpi_scale(90);
+        const int full_avail = std::max(1, static_cast<int>(rc.right) - tab_button_w() - dpi_scale(4));
         int total = 0;
-        for (const auto& t : tabs_) {
-            const std::wstring title = t.tab_title();
-            SIZE sz{};
-            ::GetTextExtentPoint32W(hdc, title.c_str(), static_cast<int>(title.size()), &sz);
-            const int w = std::clamp(static_cast<int>(sz.cx) + dpi_scale(52), dpi_scale(70),
-                                     dpi_scale(260));
-            widths.push_back(w);
+        for (auto& w : widths) {
             total += w;
         }
-        ::SelectObject(hdc, old);
-        ::ReleaseDC(tab_hwnd_, hdc);
-        const int avail = std::max(1, static_cast<int>(rc.right) - dpi_scale(4));
-        if (total > avail && !widths.empty()) {
-            const int each = std::max(dpi_scale(48), avail / static_cast<int>(widths.size()));
+        // Shrink tabs to share the bar only while they stay readable; past that keep natural
+        // widths and scroll (Notepad++ behaviour).
+        if (total > full_avail && !widths.empty() &&
+            full_avail / static_cast<int>(widths.size()) >= min_w) {
+            const int each = full_avail / static_cast<int>(widths.size());
+            total = 0;
             for (auto& w : widths) {
                 w = std::min(w, each);
+                total += w;
+            }
+        }
+        tab_overflow_ = total > full_avail;
+        const int avail = tab_overflow_ ? full_avail - 2 * tab_button_w() : full_avail;
+        if (!tab_overflow_) {
+            tab_scroll_first_ = 0;
+        }
+        tab_scroll_first_ = std::clamp(tab_scroll_first_, 0,
+                                       std::max(0, static_cast<int>(widths.size()) - 1));
+        // Back-fill: never leave empty space at the right while tabs are scrolled off the left.
+        {
+            int tail = 0;
+            for (std::size_t i = static_cast<std::size_t>(tab_scroll_first_); i < widths.size(); ++i) {
+                tail += widths[i];
+            }
+            while (tab_scroll_first_ > 0 &&
+                   tail + widths[static_cast<std::size_t>(tab_scroll_first_ - 1)] <= avail) {
+                --tab_scroll_first_;
+                tail += widths[static_cast<std::size_t>(tab_scroll_first_)];
             }
         }
         int x = dpi_scale(2);
         const int top = dpi_scale(3);
-        for (const int w : widths) {
+        for (std::size_t i = 0; i < widths.size(); ++i) {
             TabGeom g;
-            g.rc = RECT{x, top, x + w, rc.bottom};
-            const int cs = dpi_scale(14);
-            const int cx = g.rc.right - dpi_scale(6) - cs;
-            const int cy = (top + rc.bottom - cs) / 2;
-            g.close_rc = RECT{cx, cy, cx + cs, cy + cs};
+            const int w = widths[i];
+            if (static_cast<int>(i) >= tab_scroll_first_ && x + w <= avail + dpi_scale(2)) {
+                g.rc = RECT{x, top, x + w, rc.bottom};
+                const int cs = dpi_scale(14);
+                const int cx = g.rc.right - dpi_scale(6) - cs;
+                const int cy = (top + rc.bottom - cs) / 2;
+                g.close_rc = RECT{cx, cy, cx + cs, cy + cs};
+                x += w;
+            } else if (static_cast<int>(i) >= tab_scroll_first_) {
+                x = avail + dpi_scale(10);  // everything after the first clipped tab is hidden
+            }
             out.push_back(g);
-            x += w;
         }
         return out;
     }
 
-    int tab_hit_test(int x, int y, bool* on_close) const {
+    /// Scrolls the tab strip so the active tab is fully visible.
+    void ensure_active_tab_visible() {
+        if (tab_hwnd_ == nullptr || tabs_.empty()) {
+            return;
+        }
+        RECT client{};
+        ::GetClientRect(tab_hwnd_, &client);
+        if (client.right < dpi_scale(200)) {
+            return;  // not laid out yet
+        }
+        const int cur = static_cast<int>(active_index());
+        const int before = tab_scroll_first_;
+        if (cur < tab_scroll_first_) {
+            tab_scroll_first_ = cur;
+        }
+        for (int guard = 0; guard < static_cast<int>(tabs_.size()); ++guard) {
+            const auto geo = tab_bar_layout();
+            if (static_cast<std::size_t>(cur) >= geo.size() ||
+                !::IsRectEmpty(&geo[static_cast<std::size_t>(cur)].rc) ||
+                tab_scroll_first_ >= cur) {
+                break;
+            }
+            ++tab_scroll_first_;
+        }
+        if (before != tab_scroll_first_) {
+            ::InvalidateRect(tab_hwnd_, nullptr, FALSE);
+        }
+    }
+
+    void scroll_tabs(int delta) {
+        tab_scroll_first_ = std::clamp(tab_scroll_first_ + delta, 0,
+                                       std::max(0, static_cast<int>(tabs_.size()) - 1));
+        ::InvalidateRect(tab_hwnd_, nullptr, FALSE);
+    }
+
+    /// ▼ button: pop-up list of every open document.
+    void show_tab_list_menu() {
+        HMENU m = ::CreatePopupMenu();
+        const std::size_t cur = active_index();
+        for (std::size_t i = 0; i < tabs_.size() && i < kMaxWindowMenuDocs; ++i) {
+            const auto& t = tabs_[i];
+            std::wstring lbl = (t.is_dirty() ? L"*" : L"") + t.tab_title();
+            ::AppendMenuW(m, MF_STRING | (i == cur ? MF_CHECKED : 0U),
+                          kCmdWinDocBase + static_cast<UINT>(i), lbl.c_str());
+        }
+        const RECT br = tab_button_rect(2);
+        POINT pt{br.right, br.bottom};
+        ::ClientToScreen(tab_hwnd_, &pt);
+        const UINT id = static_cast<UINT>(::TrackPopupMenu(
+            m, TPM_RIGHTALIGN | TPM_TOPALIGN | TPM_RETURNCMD | TPM_NONOTIFY, pt.x, pt.y, 0, hwnd_,
+            nullptr));
+        ::DestroyMenu(m);
+        if (id != 0) {
+            handle_command(id);
+        }
+    }
+
+    /// × / middle-click: same command path as Ctrl+W (prompts, macro recording).
+    void close_tab_via_command(std::size_t i) {
+        if (i >= tabs_.size()) {
+            return;
+        }
+        const std::size_t prev = active_index();
+        const std::size_t before = tabs_.size();
+        activate_tab(i);
+        handle_command(kCmdFileCloseTab);
+        if (prev != i && !tabs_.empty()) {
+            std::size_t back = prev;
+            if (tabs_.size() < before && prev > i) {
+                --back;
+            }
+            if (back < tabs_.size()) {
+                activate_tab(back);
+            }
+        }
+        sync_tabs_ui();
+    }
+
+    int tab_hit_test(int x, int y, bool* on_close) {
+        if (on_close != nullptr) {
+            *on_close = false;
+        }
+        if (tab_button_at(x, y) >= 0) {
+            return -1;
+        }
         const auto geo = tab_bar_layout();
         const POINT pt{x, y};
         for (std::size_t i = 0; i < geo.size(); ++i) {
@@ -4742,12 +5276,8 @@ class MainWindow {
                 return static_cast<int>(i);
             }
         }
-        if (on_close != nullptr) {
-            *on_close = false;
-        }
         return -1;
     }
-
     void paint_tab_bar(HDC hdc, const RECT& rc) {
         const int w = rc.right - rc.left;
         const int h = rc.bottom - rc.top;
@@ -4757,9 +5287,9 @@ class MainWindow {
         HDC mem = ::CreateCompatibleDC(hdc);
         GdiObjectGuard bmp(::CreateCompatibleBitmap(hdc, w, h));
         HGDIOBJ old_bmp = ::SelectObject(mem, bmp.get());
-        const bool dark = settings_.dark_mode;
-        const COLORREF bar_bg = dark ? RGB(0x21, 0x25, 0x2B) : RGB(0xF0, 0xF0, 0xF0);
-        const COLORREF active_bg = dark ? RGB(0x28, 0x2C, 0x34) : RGB(0xFF, 0xFF, 0xFF);
+        const bool dark = chrome().is_dark;
+        const COLORREF bar_bg = frame_bg();
+        const COLORREF active_bg = dark ? to_colorref(chrome().palette.background) : RGB(0xFF, 0xFF, 0xFF);
         const COLORREF inactive_bg = dark ? RGB(0x30, 0x34, 0x3C) : RGB(0xE0, 0xE0, 0xE0);
         const COLORREF hover_bg = dark ? RGB(0x38, 0x3D, 0x47) : RGB(0xEC, 0xEC, 0xEC);
         const COLORREF edge = dark ? RGB(0x3E, 0x44, 0x51) : RGB(0xB4, 0xB4, 0xB4);
@@ -4779,6 +5309,9 @@ class MainWindow {
         for (std::size_t i = 0; i < geo.size() && i < tabs_.size(); ++i) {
             const auto& t = tabs_[i];
             RECT r = geo[i].rc;
+            if (::IsRectEmpty(&r) != FALSE) {
+                continue;
+            }
             const bool is_active = i == cur;
             const bool hovered = static_cast<int>(i) == tab_hover_idx_;
             if (!is_active) {
@@ -4841,6 +5374,41 @@ class MainWindow {
                 ::SelectObject(mem, op);
             }
         }
+        // Overflow arrows (◀ ▶) and the document-list button (▼).
+        for (int b = tab_overflow_ ? 0 : 2; b < 3; ++b) {
+            const RECT br = tab_button_rect(b);
+            const bool enabled = b == 2 || (b == 0 ? tab_scroll_first_ > 0
+                                                   : !geo.empty() && ::IsRectEmpty(&geo.back().rc) != FALSE);
+            {
+                GdiObjectGuard bg(::CreateSolidBrush(tab_hover_button_ == b ? hover_bg : bar_bg));
+                ::FillRect(mem, &br, static_cast<HBRUSH>(bg.get()));
+            }
+            const COLORREF fg = enabled ? text_active : edge;
+            GdiObjectGuard br_fg(::CreateSolidBrush(fg));
+            GdiObjectGuard pen(::CreatePen(PS_SOLID, 1, fg));
+            HGDIOBJ ob = ::SelectObject(mem, br_fg.get());
+            HGDIOBJ op = ::SelectObject(mem, pen.get());
+            const int cx = (br.left + br.right) / 2;
+            const int cy = (br.top + br.bottom) / 2;
+            const int s = dpi_scale(4);
+            POINT tri[3]{};
+            if (b == 0) {
+                tri[0] = {cx + s / 2, cy - s};
+                tri[1] = {cx + s / 2, cy + s};
+                tri[2] = {cx - s / 2 - 1, cy};
+            } else if (b == 1) {
+                tri[0] = {cx - s / 2, cy - s};
+                tri[1] = {cx - s / 2, cy + s};
+                tri[2] = {cx + s / 2 + 1, cy};
+            } else {
+                tri[0] = {cx - s, cy - s / 2};
+                tri[1] = {cx + s, cy - s / 2};
+                tri[2] = {cx, cy + s / 2 + 1};
+            }
+            ::Polygon(mem, tri, 3);
+            ::SelectObject(mem, op);
+            ::SelectObject(mem, ob);
+        }
         {
             GdiObjectGuard pen(::CreatePen(PS_SOLID, 1, edge));
             HGDIOBJ op = ::SelectObject(mem, pen.get());
@@ -4890,6 +5458,10 @@ class MainWindow {
                     self->tab_tracking_mouse_ = true;
                 }
             }
+            if (const int hb = self->tab_button_at(x, y); hb != self->tab_hover_button_) {
+                self->tab_hover_button_ = hb;
+                ::InvalidateRect(hwnd, nullptr, FALSE);
+            }
             bool on_close = false;
             const int hit = self->tab_hit_test(x, y, &on_close);
             if (self->tab_drag_idx_ >= 0 && hit >= 0 && hit != self->tab_drag_idx_ &&
@@ -4912,9 +5484,23 @@ class MainWindow {
             self->tab_tracking_mouse_ = false;
             self->tab_hover_idx_ = -1;
             self->tab_hover_close_ = false;
+            self->tab_hover_button_ = -1;
             ::InvalidateRect(hwnd, nullptr, FALSE);
             return 0;
+        case WM_MOUSEWHEEL:
+            if (self->tab_overflow_) {
+                self->scroll_tabs(GET_WHEEL_DELTA_WPARAM(wp) > 0 ? -1 : 1);
+            }
+            return 0;
         case WM_LBUTTONDOWN: {
+            if (const int hb = self->tab_button_at(x, y); hb >= 0) {
+                if (hb == 2) {
+                    self->show_tab_list_menu();
+                } else {
+                    self->scroll_tabs(hb == 0 ? -1 : 1);
+                }
+                return 0;
+            }
             bool on_close = false;
             const int hit = self->tab_hit_test(x, y, &on_close);
             if (hit >= 0 && !on_close) {
@@ -4934,8 +5520,7 @@ class MainWindow {
             bool on_close = false;
             const int hit = self->tab_hit_test(x, y, &on_close);
             if (!was_drag && hit >= 0 && on_close) {
-                self->close_tab_at(static_cast<std::size_t>(hit), true);
-                self->sync_tabs_ui();
+                self->close_tab_via_command(static_cast<std::size_t>(hit));
             }
             ::SetFocus(self->active_canvas());
             return 0;
@@ -4943,8 +5528,7 @@ class MainWindow {
         case WM_MBUTTONUP: {
             const int hit = self->tab_hit_test(x, y, nullptr);
             if (hit >= 0) {
-                self->close_tab_at(static_cast<std::size_t>(hit), true);
-                self->sync_tabs_ui();
+                self->close_tab_via_command(static_cast<std::size_t>(hit));
             }
             return 0;
         }
@@ -5127,7 +5711,8 @@ class MainWindow {
         const std::size_t line =
             std::min(hit.line > 0 ? (hit.line - 1) : 0, tab.buffer.line_count() - 1);
         tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
-        tab.top_line = line > 3 ? (line - 3) : 0;
+        ensure_line_visible(tab, line);
+        ensure_caret_visible();
         sync_tabs_ui();
         ::SetFocus(active_canvas());
     }
@@ -5160,6 +5745,216 @@ class MainWindow {
             break;
         default:
             break;
+        }
+    }
+
+    // ---------------------------------------------------------------- themes / view options
+    void load_view_options_from_settings() {
+        auto& v = view_options();
+        const Settings& s = settings_;
+        v.show_whitespace = s.view_show_whitespace;
+        v.show_eol = s.view_show_eol;
+        v.show_indent_guides = s.view_show_indent_guides;
+        v.show_wrap_symbol = s.view_show_wrap_symbol;
+        v.show_bookmark_margin = s.view_show_bookmark_margin;
+        v.show_fold_margin = s.view_show_fold_margin;
+        v.highlight_current_line = s.view_highlight_current_line;
+        v.smart_highlight = s.view_smart_highlight;
+        v.brace_highlight = s.view_brace_highlight;
+        v.edge_column = s.view_edge_column;
+        v.caret_width = s.view_caret_width;
+        v.overwrite_caret_underline = s.view_overwrite_caret_underline;
+        v.auto_indent = s.view_auto_indent;
+        v.auto_close_brackets = s.view_auto_close_brackets;
+        v.auto_close_quotes = s.view_auto_close_quotes;
+        v.smart_home = s.view_smart_home;
+        v.scroll_beyond_last_line = s.view_scroll_beyond_last_line;
+        v.tab_inserts_spaces = s.view_tab_inserts_spaces;
+        v.multi_edit = s.view_multi_edit;
+        v.line_spacing = s.view_line_spacing;
+    }
+
+    void store_view_options_to_settings() {
+        const auto& v = view_options();
+        Settings& s = settings_;
+        s.view_show_whitespace = v.show_whitespace;
+        s.view_show_eol = v.show_eol;
+        s.view_show_indent_guides = v.show_indent_guides;
+        s.view_show_wrap_symbol = v.show_wrap_symbol;
+        s.view_show_bookmark_margin = v.show_bookmark_margin;
+        s.view_show_fold_margin = v.show_fold_margin;
+        s.view_highlight_current_line = v.highlight_current_line;
+        s.view_smart_highlight = v.smart_highlight;
+        s.view_brace_highlight = v.brace_highlight;
+        s.view_edge_column = v.edge_column;
+        s.view_caret_width = v.caret_width;
+        s.view_overwrite_caret_underline = v.overwrite_caret_underline;
+        s.view_auto_indent = v.auto_indent;
+        s.view_auto_close_brackets = v.auto_close_brackets;
+        s.view_auto_close_quotes = v.auto_close_quotes;
+        s.view_smart_home = v.smart_home;
+        s.view_scroll_beyond_last_line = v.scroll_beyond_last_line;
+        s.view_tab_inserts_spaces = v.tab_inserts_spaces;
+        s.view_multi_edit = v.multi_edit;
+        s.view_line_spacing = v.line_spacing;
+        s.editor_theme = editor_theme();
+    }
+
+    void commit_view_options() {
+        apply_view_options();
+        store_view_options_to_settings();
+        invalidate_toolbar();
+        refresh_doc_map();
+    }
+
+    /// Selects an editor theme; dark_mode follows the theme so both stay consistent.
+    void apply_theme(int index) {
+        const int idx = std::clamp(index, 0, editor_theme_count() - 1);
+        settings_.dark_mode = editor::theme_at(idx).colors.is_dark;
+        set_editor_theme(idx);
+        settings_.editor_theme = idx;
+        apply_frame_colors();
+    }
+
+    /// Toolbar moon/sun and 設定 → 深色模式: switch to the other variant of the same family.
+    void toggle_dark_theme() {
+        const int cur = editor_theme();
+        int target = cur;
+        if (!editor::theme_at(cur).colors.is_dark) {
+            target = editor::theme_at(cur).dark_variant;
+        } else {
+            for (int i = 0; i < editor_theme_count(); ++i) {
+                if (!editor::theme_at(i).colors.is_dark && editor::theme_at(i).dark_variant == cur) {
+                    target = i;
+                    break;
+                }
+            }
+            if (target == cur) {
+                target = 0;
+            }
+        }
+        apply_theme(target);
+    }
+
+    /// Pushes the active theme's chrome colours to every frame part.
+    void apply_frame_colors() {
+        const auto& c = chrome();
+        ::DeleteObject(frame_bg_brush_);
+        ::DeleteObject(panel_bg_brush_);
+        frame_bg_brush_ = ::CreateSolidBrush(frame_bg());
+        panel_bg_brush_ = ::CreateSolidBrush(to_colorref(c.palette.background));
+        apply_dark_titlebar();
+        if (status_hwnd_ != nullptr) {
+            ::SendMessageW(status_hwnd_, SB_SETBKCOLOR, 0,
+                           // Status text stays black (no owner-draw), so dark themes use a
+                           // muted grey-blue strip that keeps the text readable.
+                           static_cast<LPARAM>(c.is_dark ? RGB(0x9D, 0xA5, 0xB4) : CLR_DEFAULT));
+        }
+        if (doc_map_.hwnd() != nullptr) {
+            doc_map_.set_colors(c);
+        }
+        update_toolbar_theme_tooltip();
+        invalidate_toolbar();
+        invalidate_canvases();
+        for (HWND h : {tab_hwnd_, side_hwnd_, bottom_hwnd_, inc_bar_, status_hwnd_, hwnd_}) {
+            if (h != nullptr) {
+                ::InvalidateRect(h, nullptr, TRUE);
+            }
+        }
+        if (inc_bar_ != nullptr) {
+            ::RedrawWindow(inc_bar_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_ERASE);
+        }
+        refresh_doc_map();
+    }
+
+    COLORREF frame_bg() const noexcept {
+        return chrome().is_dark ? RGB(0x21, 0x25, 0x2B) : RGB(0xF0, 0xF0, 0xF0);
+    }
+    COLORREF frame_fg() const noexcept {
+        return chrome().is_dark ? RGB(0xD4, 0xD8, 0xDE) : RGB(0x00, 0x00, 0x00);
+    }
+
+    /// WM_CTLCOLOR* handler for sidebar, results list, incremental bar and status text.
+    LRESULT ctl_color(HDC dc, HWND ctl) {
+        const bool dark = chrome().is_dark;
+        if (!dark) {
+            return 0;
+        }
+        const bool is_panel = ctl == side_hwnd_ || ctl == bottom_hwnd_ || ctl == inc_edit_;
+        ::SetTextColor(dc, frame_fg());
+        ::SetBkColor(dc, is_panel ? to_colorref(chrome().palette.background) : frame_bg());
+        return reinterpret_cast<LRESULT>(is_panel ? panel_bg_brush_ : frame_bg_brush_);
+    }
+
+    // ---------------------------------------------------------------- hash tools
+    void run_hash_command(UINT id) {
+        static constexpr hash::Algorithm kAlgos[] = {hash::Algorithm::Md5, hash::Algorithm::Sha1,
+                                                     hash::Algorithm::Sha256,
+                                                     hash::Algorithm::Sha512};
+        const UINT k = id - kCmdHashMd5Gen;
+        const hash::Algorithm algo = kAlgos[k / 3];
+        const UINT op = k % 3;  // 0 產生…, 1 從檔案產生…, 2 複製到剪貼簿
+        const std::string sel = tabs_.empty() || active_tab().hex_mode ? std::string{}
+                                                                       : selected_text_utf8();
+        if (op == 0) {
+            show_hash_dialog(hwnd_, algo, to_wide(sel), false);
+        } else if (op == 1) {
+            show_hash_dialog(hwnd_, algo, L"", true);
+        } else {
+            if (sel.empty()) {
+                ::MessageBeep(MB_ICONWARNING);
+                return;
+            }
+            const std::string digest = hash::hex_digest(algo, std::string_view(sel));
+            set_clipboard_utf8(digest);
+            const std::wstring msg = to_wide(hash::algorithm_name(algo)) + L" 已複製到剪貼簿: " +
+                                     to_wide(digest);
+            ::SendMessageW(status_hwnd_, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(msg.c_str()));
+        }
+        ::SetFocus(active_canvas());
+    }
+
+    // ---------------------------------------------------------------- document map
+    void create_doc_map() {
+        if (!doc_map_.create(hwnd_, hinst_)) {
+            return;
+        }
+        editor::DocumentMapView::Source src;
+        src.line_count = [this]() -> std::size_t {
+            return tabs_.empty() || active_tab().hex_mode ? 0 : active_tab().buffer.line_count();
+        };
+        src.line_text = [this](std::size_t line) -> std::string {
+            if (tabs_.empty() || line >= active_tab().buffer.line_count()) {
+                return {};
+            }
+            return std::string(active_tab().buffer.line_text(line));
+        };
+        src.line_tokens = [this](std::size_t, std::string_view text) {
+            return highlight::tokenize_line(tabs_.empty() ? "plain" : active_tab().language, text);
+        };
+        src.first_visible_line = [this]() -> std::size_t {
+            return tabs_.empty() ? 0 : active_tab().top_line;
+        };
+        src.visible_line_count = [this]() -> std::size_t {
+            return static_cast<std::size_t>(std::max(1, visible_line_count(active_canvas())));
+        };
+        src.scroll_to = [this](std::size_t top) {
+            if (tabs_.empty()) {
+                return;
+            }
+            auto& t = active_tab();
+            t.top_line = std::min(top, t.buffer.line_count() - 1);
+            update_scrollbars();
+            invalidate_canvases();
+            refresh_doc_map();
+        };
+        doc_map_.set_source(std::move(src));
+        doc_map_.set_colors(chrome());
+    }
+
+    void refresh_doc_map() const noexcept {
+        if (doc_map_.hwnd() != nullptr && settings_.show_doc_map) {
+            doc_map_.refresh();
         }
     }
 
@@ -5206,14 +6001,140 @@ class MainWindow {
             }
             return true;
         }
+        if (id > kCmdFoldLevelBase && id <= kCmdFoldLevelBase + 8) {
+            fold_level(static_cast<int>(id - kCmdFoldLevelBase), true);
+            return true;
+        }
+        if (id > kCmdUnfoldLevelBase && id <= kCmdUnfoldLevelBase + 8) {
+            fold_level(static_cast<int>(id - kCmdUnfoldLevelBase), false);
+            return true;
+        }
+        if (id > kCmdMarkClearBase && id <= kCmdMarkClearBase + 5) {
+            clear_marks(static_cast<int>(id - kCmdMarkClearBase));
+            return true;
+        }
+        if (id >= kCmdMarkNextBase && id <= kCmdMarkNextBase + 5) {
+            goto_next_mark(static_cast<int>(id - kCmdMarkNextBase), true);
+            return true;
+        }
+        if (id >= kCmdMarkPrevBase && id <= kCmdMarkPrevBase + 5) {
+            goto_next_mark(static_cast<int>(id - kCmdMarkPrevBase), false);
+            return true;
+        }
+        if (id >= kCmdThemeBase && id < kCmdThemeBase + static_cast<UINT>(editor_theme_count())) {
+            apply_theme(static_cast<int>(id - kCmdThemeBase));
+            return true;
+        }
+        if (id >= kCmdHashMd5Gen && id <= kCmdHashSha512Copy) {
+            run_hash_command(id);
+            return true;
+        }
+        if (id >= kCmdEditStyle1 && id <= kCmdEditStyle5) {
+            const std::size_t n = mark_all_occurrences(static_cast<int>(id - kCmdEditStyle1) + 1);
+            const std::wstring s = L"已標記 " + std::to_wstring(n) + L" 個相符項目";
+            ::SendMessageW(status_hwnd_, SB_SETTEXTW, 0, reinterpret_cast<LPARAM>(s.c_str()));
+            return true;
+        }
         if (is_pass2_stub(id)) {
             // PASS2: implemented by the editor agent / dialogs module / core text APIs / hash
             // module (see is_pass2_stub for the list). Intentionally a no-op in pass 1.
             return true;
         }
+        auto& vo = view_opts_;
         switch (id) {
         case kCmdFileNew:
             add_new_tab();
+            return true;
+        case kCmdViewShowWs:
+            vo.show_whitespace = !vo.show_whitespace;
+            commit_view_options();
+            return true;
+        case kCmdViewShowEol:
+            vo.show_eol = !vo.show_eol;
+            commit_view_options();
+            return true;
+        case kCmdViewShowAll: {
+            const bool on = !(vo.show_whitespace && vo.show_eol);
+            vo.show_whitespace = on;
+            vo.show_eol = on;
+            commit_view_options();
+            return true;
+        }
+        case kCmdViewShowIndent:
+            vo.show_indent_guides = !vo.show_indent_guides;
+            commit_view_options();
+            return true;
+        case kCmdViewShowWrapSym:
+            vo.show_wrap_symbol = !vo.show_wrap_symbol;
+            commit_view_options();
+            return true;
+        case kCmdViewFoldAll:
+            fold_all();
+            return true;
+        case kCmdViewUnfoldAll:
+            unfold_all();
+            return true;
+        case kCmdViewFoldCurrent:
+            fold_current(true);
+            return true;
+        case kCmdViewUnfoldCurrent:
+            fold_current(false);
+            return true;
+        case kCmdViewToggleFold: {
+            const Sel ps = tab.buffer.selections()[tab.buffer.primary_selection()];
+            toggle_fold_at_line(tab.buffer.char_to_line(ps.head));
+            return true;
+        }
+        case kCmdEditHideLines:
+            hide_selected_lines();
+            return true;
+        case kCmdEditShowHiddenLines:
+            show_all_hidden_lines();
+            return true;
+        case kCmdEditMoveLineUp:
+            move_lines(true);
+            return true;
+        case kCmdEditMoveLineDown:
+            move_lines(false);
+            return true;
+        case kCmdEditIndent:
+        case kCmdEditOutdent:
+            if (!tab.hex_mode) {
+                indent_selected_lines(tab, id == kCmdEditIndent);
+                sync_tabs_ui();
+            }
+            return true;
+        case kCmdEditClearStyles:
+            clear_marks(0);
+            return true;
+        case kCmdEditColumnModeHelp:
+            ::MessageBoxW(hwnd_,
+                          L"直行模式 (矩形選取)：\n\n"
+                          L"  Alt + 滑鼠拖曳\t以矩形範圍選取文字\n"
+                          L"  Alt + Shift + 方向鍵\t以鍵盤延伸矩形選取\n"
+                          L"  Ctrl + 滑鼠點選\t新增插入點 (多重編輯)\n\n"
+                          L"在矩形選取或多個插入點時輸入文字，會同時寫入每一行。",
+                          L"直行模式說明", MB_ICONINFORMATION | MB_OK);
+            return true;
+        case kCmdViewZoomIn:
+            zoom_by(1);
+            return true;
+        case kCmdViewZoomOut:
+            zoom_by(-1);
+            return true;
+        case kCmdViewDark:
+            toggle_dark_theme();
+            return true;
+        case kCmdViewWordWrap:
+            settings_.word_wrap = !settings_.word_wrap;
+            ensure_caret_visible();
+            sync_tabs_ui();
+            refresh_doc_map();
+            return true;
+        case kCmdViewDocMap:
+            settings_.show_doc_map = !settings_.show_doc_map;
+            layout_children();
+            refresh_doc_map();
             return true;
         case kCmdFileSave:
             save_tab_at(cur, false);
@@ -5522,6 +6443,11 @@ class MainWindow {
             return true;
         case kCmdMacroStop:
             macro_recording_ = false;
+            invalidate_toolbar();
+            update_status_bar();
+            return true;
+        case kCmdMacroToggle:
+            handle_command(macro_recording_ ? kCmdMacroStop : kCmdMacroRecord);
             return true;
         case kCmdMacroPlay:
             play_macro(std::vector<std::string>(macro_current_));
@@ -5676,9 +6602,6 @@ class MainWindow {
     void handle_command_core(UINT id) {
         auto& tab = active_tab();
         switch (id) {
-        case kCmdFileNew:
-            add_new_tab();
-            break;
         case kCmdFileOpen:
             cmd_file_open();
             break;
@@ -5692,52 +6615,6 @@ class MainWindow {
                 sync_menu_checks();
             }
             break;
-        case kCmdFileSave:
-            cmd_file_save(false);
-            break;
-        case kCmdFileSaveAs:
-            cmd_file_save(true);
-            break;
-        case kCmdFileCloseTab:
-            if (tabs_.size() > 1) {
-                const std::size_t idx = tab_index_for_pane(active_pane_);
-                tabs_.erase(tabs_.begin() + static_cast<std::ptrdiff_t>(idx));
-                active_idx_ = std::min(active_idx_, tabs_.size() - 1);
-                right_tab_idx_ = std::min(right_tab_idx_, tabs_.size() - 1);
-                sync_tabs_ui();
-            } else {
-                tabs_[0] = DocumentTab{};
-                sync_tabs_ui();
-            }
-            break;
-        case kCmdFileCloseOthers:
-            if (tabs_.size() > 1) {
-                DocumentTab kept = std::move(tabs_[tab_index_for_pane(active_pane_)]);
-                tabs_.clear();
-                tabs_.push_back(std::move(kept));
-                active_idx_ = 0;
-                right_tab_idx_ = 0;
-                diff_mode_ = false;
-                sync_tabs_ui();
-            }
-            break;
-        case kCmdFileCopyPath:
-            if (!tab.path.empty()) {
-                set_clipboard_utf8(tab.path.string());
-            }
-            break;
-        case kCmdFileCopyName:
-            if (!tab.path.empty()) {
-                set_clipboard_utf8(tab.path.filename().string());
-            }
-            break;
-        case kCmdFileOpenFolder:
-            if (!tab.path.empty()) {
-                const std::wstring arg = L"/select,\"" + tab.path.wstring() + L"\"";
-                ::ShellExecuteW(hwnd_, L"open", L"explorer.exe", arg.c_str(), nullptr,
-                                SW_SHOWNORMAL);
-            }
-            break;
         case kCmdFileExportHtml: {
             const std::string html = preview::markdown_to_html(tab.buffer.text());
             const auto out = tab.path.empty()
@@ -5749,9 +6626,6 @@ class MainWindow {
             ::ShellExecuteW(hwnd_, L"open", out.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
             break;
         }
-        case kCmdFileExit:
-            ::PostMessageW(hwnd_, WM_CLOSE, 0, 0);
-            break;
         case kCmdEditUndo:
             if (tab.hex_mode && tab.hex_buf.has_value()) {
                 if (const auto p = tab.hex_buf->undo(); p.has_value()) {
@@ -5797,12 +6671,65 @@ class MainWindow {
             if (tab.hex_mode) {
                 break;
             }
-            const std::string clip = get_clipboard_utf8();
-            if (!clip.empty()) {
-                tab.buffer.insert_at_selections(clip);
-                ensure_caret_visible();
-                sync_tabs_ui();
+            std::string clip = get_clipboard_utf8();
+            if (clip.empty()) {
+                break;
             }
+            // Notepad++ column paste: N carets and exactly N clipboard lines -> one line each.
+            const auto sels = tab.buffer.selections();
+            if (sels.size() > 1) {
+                std::string norm;
+                norm.reserve(clip.size());
+                for (std::size_t k = 0; k < clip.size(); ++k) {
+                    if (clip[k] == '\r') {
+                        if (k + 1 < clip.size() && clip[k + 1] == '\n') {
+                            continue;
+                        }
+                        norm.push_back('\n');
+                    } else {
+                        norm.push_back(clip[k]);
+                    }
+                }
+                if (!norm.empty() && norm.back() == '\n') {
+                    norm.pop_back();
+                }
+                std::vector<std::string> lines;
+                std::size_t p = 0;
+                while (true) {
+                    const std::size_t nl = norm.find('\n', p);
+                    lines.push_back(norm.substr(p, nl == std::string::npos ? nl : nl - p));
+                    if (nl == std::string::npos) {
+                        break;
+                    }
+                    p = nl + 1;
+                }
+                if (lines.size() == sels.size()) {
+                    std::vector<std::size_t> order(sels.size());
+                    for (std::size_t k = 0; k < order.size(); ++k) {
+                        order[k] = k;
+                    }
+                    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                        return sels[a].start() < sels[b].start();
+                    });
+                    std::vector<SelEdit> edits;
+                    for (std::size_t k = 0; k < order.size(); ++k) {
+                        const Sel& s = sels[order[k]];
+                        SelEdit e;
+                        e.start = s.start();
+                        e.end = s.end();
+                        e.text = lines[k];
+                        e.caret = utf8::char_count(lines[k]);
+                        edits.push_back(std::move(e));
+                    }
+                    apply_selection_edits(tab, std::move(edits), EditKind::Other);
+                    ensure_caret_visible();
+                    sync_tabs_ui();
+                    break;
+                }
+            }
+            tab.buffer.insert_at_selections(clip);
+            ensure_caret_visible();
+            sync_tabs_ui();
             break;
         }
         case kCmdEditDelete:
@@ -5899,7 +6826,8 @@ class MainWindow {
                 target.has_value()) {
                 const std::size_t idx = *target - 1;
                 tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(idx))});
-                tab.top_line = idx > 3 ? (idx - 3) : 0;
+                ensure_line_visible(tab, idx);
+                ensure_caret_visible();
                 sync_tabs_ui();
             }
             break;
@@ -5940,7 +6868,8 @@ class MainWindow {
                 it = tab.bookmarks.begin();
             }
             tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(*it))});
-            tab.top_line = *it > 3 ? (*it - 3) : 0;
+            ensure_line_visible(tab, *it);
+            ensure_caret_visible();
             sync_tabs_ui();
             break;
         }
@@ -6101,11 +7030,6 @@ class MainWindow {
             sync_menu_checks();
             invalidate_toolbar();
             break;
-        case kCmdViewBottomPanel:
-            show_bottom_panel_ = !show_bottom_panel_;
-            layout_children();
-            sync_menu_checks();
-            break;
         case kCmdViewSplit:
             split_view_ = !split_view_;
             if (!split_view_) {
@@ -6128,35 +7052,13 @@ class MainWindow {
         case kCmdViewHex:
             toggle_hex_mode();
             break;
-        case kCmdViewDark:
-            settings_.dark_mode = !settings_.dark_mode;
-            apply_dark_titlebar();
-            sync_menu_checks();
-            update_toolbar_theme_tooltip();
-            invalidate_toolbar();
-            invalidate_canvases();
-            break;
         case kCmdViewLineNumbers:
             settings_.show_line_numbers = !settings_.show_line_numbers;
-            sync_tabs_ui();
-            break;
-        case kCmdViewWordWrap:
-            settings_.word_wrap = !settings_.word_wrap;
             sync_tabs_ui();
             break;
         case kCmdViewTypewriter:
             settings_.typewriter_mode = !settings_.typewriter_mode;
             ensure_caret_visible();
-            sync_tabs_ui();
-            break;
-        case kCmdViewZoomIn:
-            settings_.font_size = std::min(48, settings_.font_size + 2);
-            rebuild_fonts();
-            sync_tabs_ui();
-            break;
-        case kCmdViewZoomOut:
-            settings_.font_size = std::max(9, settings_.font_size - 2);
-            rebuild_fonts();
             sync_tabs_ui();
             break;
         case kCmdViewZoomReset:
@@ -6234,16 +7136,6 @@ class MainWindow {
             }
             break;
         }
-        case kCmdHelpAbout:
-            ::MessageBoxW(
-                hwnd_,
-                L"NotEdit C++20 (v0.8.0 — Full Parity)\n以現代 C++20 與原生 Windows Win32 "
-                L"API 重新改寫。\n\n"
-                L"支援資料夾工作區與函式清單側邊欄、跨檔尋找／取代背景面板、分割檢視與並"
-                L"排 Diff (F7/F8)、工作階段與當機自動還原，並內建 28 枚 Fluent 風格高 DPI "
-                L"SVG 向量圖示集與 GDI+ 工具列。",
-                L"關於 NotEdit C++20", MB_ICONINFORMATION | MB_OK);
-            break;
         default:
             if (id >= kCmdSpellSuggestBase &&
                 id < kCmdSpellSuggestBase + spell_ctx_suggestions_.size()) {
@@ -9039,6 +9931,15 @@ class MainWindow {
             case kMsgCheckDisk:
                 self->check_disk_changes();
                 return 0;
+            case WM_CTLCOLORLISTBOX:
+            case WM_CTLCOLOREDIT:
+            case WM_CTLCOLORSTATIC:
+                if (const LRESULT r = self->ctl_color(reinterpret_cast<HDC>(wp),
+                                                      reinterpret_cast<HWND>(lp));
+                    r != 0) {
+                    return r;
+                }
+                break;
             case WM_SETFOCUS:
                 // Keep keyboard focus in the editor when the frame is (re)activated.
                 if (self->canvas_left_ != nullptr) {
@@ -9149,7 +10050,8 @@ class MainWindow {
                             const std::size_t line = self->side_symbols_[idx].line;
                             auto& tab = self->active_tab();
                             tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
-                            tab.top_line = line > 3 ? (line - 3) : 0;
+                            self->ensure_line_visible(tab, line);
+                            self->ensure_caret_visible();
                             self->sync_tabs_ui();
                             ::SetFocus(self->active_canvas());
                         }
@@ -9233,6 +10135,12 @@ class MainWindow {
                 if (wp == kTimerCaret) {
                     self->caret_visible_ = !self->caret_visible_;
                     self->invalidate_canvases();
+                    // Catch scrollbar drags / keyboard scrolling for the document map.
+                    if (!self->tabs_.empty() &&
+                        self->active_tab().top_line != self->doc_map_last_top_) {
+                        self->doc_map_last_top_ = self->active_tab().top_line;
+                        self->refresh_doc_map();
+                    }
                 } else if (wp == kTimerRecovery) {
                     self->write_periodic_recovery();
                 }
@@ -9330,6 +10238,10 @@ class MainWindow {
                     const int hit = self->hit_test_toolbar_button(x, y);
                     self->toolbar_hover_idx_ = hit;
                     ::InvalidateRect(hwnd, nullptr, FALSE);
+                    if (hit == pressed && pressed == kToolbarChevron) {
+                        self->show_toolbar_overflow_menu();
+                        return 0;
+                    }
                     if (hit == pressed && pressed < static_cast<int>(std::size(kToolbarItems)) &&
                         !kToolbarItems[pressed].is_separator) {
                         UINT cmd = kToolbarItems[pressed].cmd;
@@ -9707,6 +10619,14 @@ class MainWindow {
     bool macro_playing_{false};
     std::vector<std::string> macro_current_{};
     std::wstring last_run_cmd_{};
+    editor::DocumentMapView doc_map_{};
+    HBRUSH frame_bg_brush_{nullptr};
+    HBRUSH panel_bg_brush_{nullptr};
+    int toolbar_first_hidden_{-1};  // first toolbar item index that did not fit (chevron)
+    int tab_scroll_first_{0};       // first visible tab when the tab bar overflows
+    bool tab_overflow_{false};
+    int tab_hover_button_{-1};
+    std::size_t doc_map_last_top_{0};
 };
 
 } // namespace

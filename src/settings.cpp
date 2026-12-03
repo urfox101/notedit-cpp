@@ -138,7 +138,33 @@ std::string Settings::to_json() const {
         << "  \"toolbar_visible\": " << (toolbar_visible ? "true" : "false") << ",\n"
         << "  \"toolbar_large\": " << (toolbar_large ? "true" : "false") << ",\n"
         << "  \"always_on_top\": " << (always_on_top ? "true" : "false") << ",\n"
-        << "  \"run_history\": ";
+        << "  \"editor_theme\": " << editor_theme << ",\n"
+        << "  \"show_doc_map\": " << (show_doc_map ? "true" : "false") << ",\n";
+    const auto b = [&](const char* key, bool v) {
+        oss << "  \"" << key << "\": " << (v ? "true" : "false") << ",\n";
+    };
+    const auto n = [&](const char* key, int v) { oss << "  \"" << key << "\": " << v << ",\n"; };
+    b("view_show_whitespace", view_show_whitespace);
+    b("view_show_eol", view_show_eol);
+    b("view_show_indent_guides", view_show_indent_guides);
+    b("view_show_wrap_symbol", view_show_wrap_symbol);
+    b("view_show_bookmark_margin", view_show_bookmark_margin);
+    b("view_show_fold_margin", view_show_fold_margin);
+    b("view_highlight_current_line", view_highlight_current_line);
+    b("view_smart_highlight", view_smart_highlight);
+    b("view_brace_highlight", view_brace_highlight);
+    n("view_edge_column", view_edge_column);
+    n("view_caret_width", view_caret_width);
+    b("view_overwrite_caret_underline", view_overwrite_caret_underline);
+    n("view_auto_indent", view_auto_indent);
+    b("view_auto_close_brackets", view_auto_close_brackets);
+    b("view_auto_close_quotes", view_auto_close_quotes);
+    b("view_smart_home", view_smart_home);
+    b("view_scroll_beyond_last_line", view_scroll_beyond_last_line);
+    b("view_tab_inserts_spaces", view_tab_inserts_spaces);
+    b("view_multi_edit", view_multi_edit);
+    oss << "  \"view_line_spacing\": " << view_line_spacing << ",\n";
+    oss << "  \"run_history\": ";
     write_string_array(oss, run_history);
     oss << ",\n  \"macros\": ";
     write_string_array(oss, macros);
@@ -187,6 +213,28 @@ Settings Settings::from_json(std::string_view json_text) {
     extract_bool("toolbar_visible", s.toolbar_visible);
     extract_bool("toolbar_large", s.toolbar_large);
     extract_bool("always_on_top", s.always_on_top);
+    extract_int("editor_theme", s.editor_theme, 0, 3);
+    extract_bool("show_doc_map", s.show_doc_map);
+    extract_bool("view_show_whitespace", s.view_show_whitespace);
+    extract_bool("view_show_eol", s.view_show_eol);
+    extract_bool("view_show_indent_guides", s.view_show_indent_guides);
+    extract_bool("view_show_wrap_symbol", s.view_show_wrap_symbol);
+    extract_bool("view_show_bookmark_margin", s.view_show_bookmark_margin);
+    extract_bool("view_show_fold_margin", s.view_show_fold_margin);
+    extract_bool("view_highlight_current_line", s.view_highlight_current_line);
+    extract_bool("view_smart_highlight", s.view_smart_highlight);
+    extract_bool("view_brace_highlight", s.view_brace_highlight);
+    extract_int("view_edge_column", s.view_edge_column, 0, 1000);
+    extract_int("view_caret_width", s.view_caret_width, 1, 3);
+    extract_bool("view_overwrite_caret_underline", s.view_overwrite_caret_underline);
+    extract_int("view_auto_indent", s.view_auto_indent, 0, 2);
+    extract_bool("view_auto_close_brackets", s.view_auto_close_brackets);
+    extract_bool("view_auto_close_quotes", s.view_auto_close_quotes);
+    extract_bool("view_smart_home", s.view_smart_home);
+    extract_bool("view_scroll_beyond_last_line", s.view_scroll_beyond_last_line);
+    extract_bool("view_tab_inserts_spaces", s.view_tab_inserts_spaces);
+    extract_bool("view_multi_edit", s.view_multi_edit);
+    extract_double("view_line_spacing", s.view_line_spacing, 1.0, 3.0);
     extract_string_array(text, "recent_files", s.recent_files);
     extract_string_array(text, "run_history", s.run_history);
     extract_string_array(text, "macros", s.macros);
