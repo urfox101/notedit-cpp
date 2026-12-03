@@ -1823,9 +1823,11 @@ class MainWindow {
 
         const int natural_h =
             std::max(static_cast<int>(tm_latin_.tmHeight), static_cast<int>(tm_cjk_.tmHeight));
-        const int spaced_h =
-            static_cast<int>(std::round(static_cast<double>(scaled_px) * settings_.line_spacing));
-        line_h_ = std::max(spaced_h, natural_h + dpi_scale(6));
+        // Notepad++-like tight rows: natural font height + ~2 px, times the editor's
+        // line_spacing multiplier (EditorViewOptions::line_spacing, 1.0 = natural).
+        line_h_ = static_cast<int>(
+            std::round(static_cast<double>(natural_h + dpi_scale(2)) *
+                       std::clamp(view_opts_.line_spacing, 1.0, 3.0)));
     }
 
     int compute_gutter_width(const DocumentTab& tab) const noexcept {
@@ -2975,6 +2977,13 @@ class MainWindow {
         sih.nPage = static_cast<UINT>(page_cols);
         sih.nPos = static_cast<int>(tab.left_col);
         ::SetScrollInfo(canvas, SB_HORZ, &sih, TRUE);
+
+        const std::size_t pane = (canvas == canvas_right_) ? 1 : 0;
+        if (tab.top_line != last_notified_top_[pane] || tab.left_col != last_notified_left_[pane]) {
+            last_notified_top_[pane] = tab.top_line;
+            last_notified_left_[pane] = tab.left_col;
+            on_canvas_scrolled(canvas);
+        }
     }
 
     void update_scrollbars() {
@@ -7231,11 +7240,24 @@ class MainWindow {
         view_opts_.caret_width = std::clamp(view_opts_.caret_width, 1, 3);
         view_opts_.auto_indent = std::clamp(view_opts_.auto_indent, 0, 2);
         view_opts_.edge_column = std::max(0, view_opts_.edge_column);
+        view_opts_.line_spacing = std::clamp(view_opts_.line_spacing, 1.0, 3.0);
+        rebuild_fonts();
         if (!tabs_.empty()) {
             ensure_caret_visible();
         }
         update_scrollbars();
         invalidate_canvases();
+    }
+
+    /// Split-view scroll sync hook: called (re-entrancy guarded) whenever a canvas's
+    /// top_line/left_col changed; every scroll path ends in update_scrollbars_for().
+    void set_scroll_hook(std::function<void(HWND)> hook) { scroll_hook_ = std::move(hook); }
+    void on_canvas_scrolled(HWND canvas) {
+        if (scroll_hook_ && !in_scroll_hook_) {
+            in_scroll_hook_ = true;
+            scroll_hook_(canvas);
+            in_scroll_hook_ = false;
+        }
     }
 
     // ---- margins ---------------------------------------------------------------------
@@ -7333,50 +7355,177 @@ class MainWindow {
         return st.any_hidden && line < st.hidden.size() && st.hidden[line] != 0;
     }
 
-    static void shift_line_state(editor::EditorDocState& st, std::size_t pivot,
-                                 std::ptrdiff_t delta) {
-        auto shift = [&](std::size_t l, bool& keep) -> std::size_t {
-            keep = true;
-            if (l <= pivot) {
-                return l;
+    static constexpr std::size_t kFullCompareLimit = std::size_t{16} << 20;
+
+    /// Detects any edit made since the last call (by whoever: typing, find/replace, undo,
+    /// paste, transforms, frame commands) by diffing against a per-document snapshot, and
+    /// remaps every line-indexed item (bookmarks, collapsed folds, hidden ranges).
+    /// Every editor entry point reaches this through refresh_fold_cache().
+    editor::EditorDocState& sync_line_state(const DocumentTab& ctab) const {
+        // DocumentTab objects live in the non-const tabs_ vector; paint only holds a const view.
+        auto& tab = const_cast<DocumentTab&>(ctab);
+        auto& st = *tab.ed;
+        const std::string& cur = tab.buffer.text();
+        if (!st.snap_valid) {
+            st.snapshot = cur;
+            st.snap_valid = true;
+            ++st.text_version;
+            return st;
+        }
+        const std::string& old = st.snapshot;
+        if (old.size() == cur.size()) {
+            if (cur.size() <= kFullCompareLimit) {
+                if (std::memcmp(old.data(), cur.data(), cur.size()) == 0) {
+                    return st;
+                }
+            } else {
+                bool same = true;
+                const std::size_t step = cur.size() / 64;
+                for (std::size_t i = 0; i < 64 && same; ++i) {
+                    const std::size_t off = i * step;
+                    same = std::memcmp(old.data() + off, cur.data() + off,
+                                       std::min<std::size_t>(4096, cur.size() - off)) == 0;
+                }
+                if (same) {
+                    return st;
+                }
             }
-            if (delta < 0 && l <= pivot + static_cast<std::size_t>(-delta)) {
-                keep = false;
-                return l;
+        }
+        const std::size_t minlen = std::min(old.size(), cur.size());
+        std::size_t p = static_cast<std::size_t>(
+            std::mismatch(old.begin(), old.begin() + static_cast<std::ptrdiff_t>(minlen),
+                          cur.begin())
+                .first -
+            old.begin());
+        std::size_t s = 0;
+        while (s < minlen - p && old[old.size() - 1 - s] == cur[cur.size() - 1 - s]) {
+            ++s;
+        }
+        if (p == minlen && old.size() == cur.size()) {
+            return st;
+        }
+        const std::size_t old_end = old.size() - s;
+        const std::size_t new_end = cur.size() - s;
+        const auto pb = old.begin();
+        const std::size_t a =
+            static_cast<std::size_t>(std::count(pb, pb + static_cast<std::ptrdiff_t>(p), '\n'));
+        const std::size_t old_nl = static_cast<std::size_t>(
+            std::count(pb + static_cast<std::ptrdiff_t>(p), pb + static_cast<std::ptrdiff_t>(old_end), '\n'));
+        const auto cb = cur.begin();
+        const std::size_t new_nl = static_cast<std::size_t>(
+            std::count(cb + static_cast<std::ptrdiff_t>(p), cb + static_cast<std::ptrdiff_t>(new_end), '\n'));
+        const std::ptrdiff_t delta =
+            static_cast<std::ptrdiff_t>(new_nl) - static_cast<std::ptrdiff_t>(old_nl);
+        std::size_t line_a_start = p;
+        while (line_a_start > 0 && old[line_a_start - 1] != '\n') {
+            --line_a_start;
+        }
+
+        // Start offsets of the touched old lines a .. a+old_nl.
+        std::vector<std::size_t> old_starts{line_a_start};
+        for (std::size_t i = p; i < old_end; ++i) {
+            if (old[i] == '\n') {
+                old_starts.push_back(i + 1);
             }
-            return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(l) + delta);
+        }
+        auto line_text_at = [](const std::string& t, std::size_t start) {
+            const std::size_t e = t.find('\n', start);
+            return std::string_view{t}.substr(start, (e == std::string::npos ? t.size() : e) - start);
         };
+        // Lazily built map: text of each touched new line -> new line index.
+        std::multimap<std::string_view, std::size_t> new_lines;
+        bool new_lines_built = false;
+        auto remap_by_text = [&](std::string_view text) -> std::optional<std::size_t> {
+            if (!new_lines_built) {
+                new_lines_built = true;
+                std::size_t idx = a;
+                new_lines.emplace(line_text_at(cur, line_a_start), idx);
+                for (std::size_t i = p; i < new_end; ++i) {
+                    if (cur[i] == '\n') {
+                        new_lines.emplace(line_text_at(cur, i + 1), ++idx);
+                    }
+                }
+            }
+            const auto it = new_lines.find(text);
+            if (it == new_lines.end()) {
+                return std::nullopt;
+            }
+            const std::size_t r = it->second;
+            new_lines.erase(it);
+            return r;
+        };
+        auto map_line = [&](std::size_t l) -> std::optional<std::size_t> {
+            if (l < a) {
+                return l;
+            }
+            if (l > a + old_nl) {
+                return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(l) + delta);
+            }
+            const std::size_t start = old_starts[l - a];
+            if (start < p) {
+                return l;  // line keeps its head; edit happened inside it
+            }
+            if (start >= old_end) {
+                // line lies in the unchanged suffix (incl. pure insertion before it)
+                return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(l) + delta);
+            }
+            if (const auto r = remap_by_text(line_text_at(old, start))) {
+                return r;
+            }
+            const std::size_t nl_pos = old.find('\n', start);
+            const bool fully_covered = nl_pos != std::string::npos && nl_pos < old_end;
+            if (l == a && !fully_covered) {
+                return a;
+            }
+            return std::nullopt;
+        };
+
+        std::set<std::size_t> nb;
+        for (const std::size_t l : tab.bookmarks) {
+            if (const auto m = map_line(l)) {
+                nb.insert(*m);
+            }
+        }
+        tab.bookmarks = std::move(nb);
         std::set<std::size_t> nc;
         for (const std::size_t l : st.collapsed) {
-            bool keep = true;
-            const std::size_t nl = shift(l, keep);
-            if (keep) {
-                nc.insert(nl);
+            if (const auto m = map_line(l)) {
+                nc.insert(*m);
             }
         }
         st.collapsed = std::move(nc);
         std::vector<std::pair<std::size_t, std::size_t>> nh;
-        for (const auto& [a, b] : st.hidden_ranges) {
-            bool ka = true;
-            bool kb = true;
-            const std::size_t na = shift(a, ka);
-            const std::size_t nb = shift(b, kb);
-            if (ka && kb && nb >= na) {
-                nh.emplace_back(na, nb);
+        for (const auto& [ha, hb] : st.hidden_ranges) {
+            std::vector<std::size_t> mapped;
+            for (std::size_t l = ha; l <= hb; ++l) {
+                if (const auto m = map_line(l)) {
+                    mapped.push_back(*m);
+                }
+            }
+            std::sort(mapped.begin(), mapped.end());
+            for (std::size_t i = 0; i < mapped.size();) {
+                std::size_t j = i;
+                while (j + 1 < mapped.size() && mapped[j + 1] <= mapped[j] + 1) {
+                    ++j;
+                }
+                nh.emplace_back(mapped[i], mapped[j]);
+                i = j + 1;
             }
         }
         st.hidden_ranges = std::move(nh);
+        st.rect_active = false;
+        // (typeover_pos is maintained by handle_char)
+        st.snapshot.replace(p, old_end - p, cur, p, new_end - p);
+        ++st.text_version;
+        ++st.fold_version;
+        return st;
     }
 
     editor::EditorDocState& refresh_fold_cache(const DocumentTab& tab) const {
-        auto& st = *tab.ed;
-        const editor::DocKey key = editor::make_doc_key(tab.buffer);
+        auto& st = sync_line_state(tab);
+        const editor::DocKey key{tab.buffer.byte_length(), tab.buffer.line_count(),
+                                 st.text_version};
         if (!(key == st.fold_key)) {
-            if (st.last_line_count != 0 && key.lines != st.last_line_count) {
-                shift_line_state(st, st.last_caret_line,
-                                 static_cast<std::ptrdiff_t>(key.lines) -
-                                     static_cast<std::ptrdiff_t>(st.last_line_count));
-            }
             st.fold_ranges = view_opts_.show_fold_margin || !st.collapsed.empty()
                                  ? compute_fold_ranges(tab)
                                  : std::vector<std::pair<std::size_t, std::size_t>>{};
@@ -7405,7 +7554,6 @@ class MainWindow {
                 st.fold_depth[l] = static_cast<std::uint16_t>(std::clamp(run, 0, 65535));
             }
             st.fold_key = key;
-            st.last_line_count = key.lines;
             ++st.fold_version;
         }
         if (st.fold_version_built != st.fold_version) {
@@ -7430,8 +7578,6 @@ class MainWindow {
             }
             st.fold_version_built = st.fold_version;
         }
-        const Sel& ps = tab.buffer.selections()[tab.buffer.primary_selection()];
-        st.last_caret_line = tab.buffer.char_to_line(ps.head);
         return st;
     }
 
@@ -8067,7 +8213,7 @@ class MainWindow {
 
     /// 上移/下移目前行 (Ctrl+Shift+Up/Down): moves the selected lines as one undo step.
     void move_lines(bool up) {
-        if (tabs_.empty() || active_tab().hex_mode) {
+        if (tabs_.empty() || active_tab().hex_mode || active_tab().read_only) {
             return;
         }
         auto& tab = active_tab();
@@ -8214,6 +8360,7 @@ class MainWindow {
     /// Ends a mouse drag; completes a pending text drag-and-drop (Ctrl = copy instead of move).
     void finish_mouse_drag(HWND canvas, bool copy) {
         ::KillTimer(canvas, kTimerAutoScroll);
+        autoscroll_timer_on_ = false;
         dragging_ = false;
         drag_lines_ = false;
         drag_rect_ = false;
@@ -8228,7 +8375,7 @@ class MainWindow {
         dnd_active_ = false;
         const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
         const std::size_t drop = dnd_drop_pos_;
-        if (!active || (drop >= s.start() && drop <= s.end())) {
+        if (!active || tab.read_only || (drop >= s.start() && drop <= s.end())) {
             tab.buffer.set_selections({Sel::caret(dnd_click_pos_)});
             sync_tabs_ui();
             return;
@@ -8314,6 +8461,7 @@ class MainWindow {
     void auto_scroll_tick(HWND canvas) {
         if (!dragging_ || tabs_.empty()) {
             ::KillTimer(canvas, kTimerAutoScroll);
+        autoscroll_timer_on_ = false;
             return;
         }
         RECT rc{};
@@ -8338,6 +8486,7 @@ class MainWindow {
         }
         if (!moved) {
             ::KillTimer(canvas, kTimerAutoScroll);
+        autoscroll_timer_on_ = false;
             return;
         }
         update_scrollbars_for(canvas, tab);
@@ -8361,6 +8510,7 @@ class MainWindow {
         const bool shift = (keys & MK_SHIFT) != 0;
         const bool ctrl = (keys & MK_CONTROL) != 0;
         const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
+        st.typeover_pos = static_cast<std::size_t>(-1);
         if (x < ml.total) {
             if (x < ml.ln_w) {
                 const Sel cur = tab.buffer.selections()[tab.buffer.primary_selection()];
@@ -8578,8 +8728,10 @@ class MainWindow {
                 return;
             }
             ::SelectObject(hdc, latin_font);
-            ::TextOutW(hdc, latin_start_x, y_latin, latin_run.c_str(),
-                       static_cast<int>(latin_run.size()));
+            // Explicit advances keep bold/regular runs exactly on the cell grid.
+            std::vector<INT> dx(latin_run.size(), char_w_);
+            ::ExtTextOutW(hdc, latin_start_x, y_latin, 0, nullptr, latin_run.c_str(),
+                          static_cast<UINT>(latin_run.size()), dx.data());
             latin_run.clear();
         };
 
@@ -9374,11 +9526,16 @@ class MainWindow {
 
     void handle_char(wchar_t wch) {
         auto& tab = active_tab();
+        if (tab.read_only) {
+            return;
+        }
         if (tab.hex_mode) {
             handle_hex_char(wch);
             return;
         }
         auto& st = *tab.ed;
+        const std::size_t typeover = st.typeover_pos;
+        st.typeover_pos = static_cast<std::size_t>(-1);
         if (wch == 0x7F) {
             return;  // Ctrl+Backspace: handled in handle_keydown
         }
@@ -9463,7 +9620,7 @@ class MainWindow {
             const bool is_closer = (wch == L')' || wch == L']' || wch == L'}');
             const bool enabled =
                 is_quote ? view_opts_.auto_close_quotes : view_opts_.auto_close_brackets;
-            if (enabled && (is_quote || is_closer) && st.typeover_pos == head &&
+            if (enabled && (is_quote || is_closer) && typeover == head &&
                 next == static_cast<char32_t>(wch)) {
                 tab.buffer.set_selections({Sel::caret(head + 1)});
                 st.typeover_pos = static_cast<std::size_t>(-1);
@@ -9492,7 +9649,13 @@ class MainWindow {
                 return;
             }
         }
-        st.typeover_pos = static_cast<std::size_t>(-1);
+        // typing inside an auto-closed pair keeps the pending closer reachable
+        if (typeover != static_cast<std::size_t>(-1) && tab.buffer.selections().size() == 1) {
+            const Sel& s0 = tab.buffer.selections()[0];
+            if (s0.is_empty() && s0.head <= typeover) {
+                st.typeover_pos = typeover + 1;
+            }
+        }
 
         if (overwrite_mode_) {
             auto sels = tab.buffer.selections();
@@ -9541,7 +9704,8 @@ class MainWindow {
                 }
                 break;
             case VK_DELETE:
-                if (!tab.hex_buf->is_mapped() && tab.hex_buf->erase(tab.hex_pos)) {
+                if (!tab.read_only && !tab.hex_buf->is_mapped() &&
+                    tab.hex_buf->erase(tab.hex_pos)) {
                     tab.hex_modified = true;
                 }
                 break;
@@ -9579,7 +9743,7 @@ class MainWindow {
             }
             return;
         case VK_BACK:
-            if (ctrl) {
+            if (ctrl && !tab.read_only) {
                 std::vector<SelEdit> edits;
                 for (const Sel& s : tab.buffer.selections()) {
                     edits.push_back(s.is_empty()
@@ -9592,6 +9756,9 @@ class MainWindow {
             }
             return;
         case VK_DELETE: {
+            if (tab.read_only) {
+                return;
+            }
             if (ctrl) {
                 std::vector<SelEdit> edits;
                 for (const Sel& s : tab.buffer.selections()) {
@@ -9715,6 +9882,7 @@ class MainWindow {
         const std::size_t primary = single ? 0 : tab.buffer.primary_selection();
         tab.buffer.set_selections(std::move(nsels), primary);
         st.rect_active = false;
+        st.typeover_pos = static_cast<std::size_t>(-1);
         ensure_caret_visible();
         caret_visible_ = true;
         update_status_bar();
@@ -10170,7 +10338,11 @@ class MainWindow {
                     if (y < 0 || y >= crc.bottom || x >= crc.right ||
                         (x < self->text_origin_x(self->active_tab()) &&
                          self->active_tab().left_col > 0 && !self->drag_lines_)) {
-                        ::SetTimer(hwnd, kTimerAutoScroll, 40, nullptr);
+                        if (!self->autoscroll_timer_on_) {
+                            // do not re-arm on every move: that would postpone the tick forever
+                            self->autoscroll_timer_on_ = true;
+                            ::SetTimer(hwnd, kTimerAutoScroll, 40, nullptr);
+                        }
                     }
                     self->update_drag_selection(hwnd, x, y);
                     self->update_status_bar();
@@ -10322,6 +10494,11 @@ class MainWindow {
     int wheel_accum_{0};
     int hwheel_accum_{0};
     wchar_t pending_high_surrogate_{0};
+    std::function<void(HWND)> scroll_hook_{};
+    bool in_scroll_hook_{false};
+    std::array<std::size_t, 2> last_notified_top_{};
+    std::array<std::size_t, 2> last_notified_left_{};
+    bool autoscroll_timer_on_{false};
     bool dnd_pending_{false};
     bool dnd_active_{false};
     std::size_t dnd_click_pos_{0};
