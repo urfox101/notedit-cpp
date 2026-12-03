@@ -1,6 +1,7 @@
 #ifdef _WIN32
 
 #include "notedit/win32_ai.hpp"
+#include "notedit/version.hpp"
 #include "notedit/file_io.hpp"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -223,7 +224,7 @@ AiResponse query_openrouter(const AiRequest& req) {
                              "\"},{\"role\":\"user\",\"content\":\"" + json_escape(user_content) +
                              "\"}]}";
 
-    const WinHttpGuard session(::WinHttpOpen(L"NotEdit-Cpp/0.8.0",
+    const WinHttpGuard session(::WinHttpOpen(L"NotEdit-Cpp/" NOTEDIT_VERSION_WSTR,
                                              WINHTTP_ACCESS_TYPE_DEFAULT_PROXY,
                                              WINHTTP_NO_PROXY_NAME, WINHTTP_NO_PROXY_BYPASS, 0));
     if (session.get() == nullptr) {
