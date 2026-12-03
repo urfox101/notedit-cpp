@@ -6630,7 +6630,7 @@ class MainWindow {
         }
         st.hidden_ranges = std::move(nh);
         st.rect_active = false;
-        st.typeover_pos = static_cast<std::size_t>(-1);
+        // (typeover_pos is maintained by handle_char)
         st.snapshot.replace(p, old_end - p, cur, p, new_end - p);
         ++st.text_version;
         ++st.fold_version;
@@ -7476,6 +7476,7 @@ class MainWindow {
     /// Ends a mouse drag; completes a pending text drag-and-drop (Ctrl = copy instead of move).
     void finish_mouse_drag(HWND canvas, bool copy) {
         ::KillTimer(canvas, kTimerAutoScroll);
+        autoscroll_timer_on_ = false;
         dragging_ = false;
         drag_lines_ = false;
         drag_rect_ = false;
@@ -7576,6 +7577,7 @@ class MainWindow {
     void auto_scroll_tick(HWND canvas) {
         if (!dragging_ || tabs_.empty()) {
             ::KillTimer(canvas, kTimerAutoScroll);
+        autoscroll_timer_on_ = false;
             return;
         }
         RECT rc{};
@@ -7600,6 +7602,7 @@ class MainWindow {
         }
         if (!moved) {
             ::KillTimer(canvas, kTimerAutoScroll);
+        autoscroll_timer_on_ = false;
             return;
         }
         update_scrollbars_for(canvas, tab);
@@ -7623,6 +7626,7 @@ class MainWindow {
         const bool shift = (keys & MK_SHIFT) != 0;
         const bool ctrl = (keys & MK_CONTROL) != 0;
         const bool alt = (::GetKeyState(VK_MENU) & 0x8000) != 0;
+        st.typeover_pos = static_cast<std::size_t>(-1);
         if (x < ml.total) {
             if (x < ml.ln_w) {
                 const Sel cur = tab.buffer.selections()[tab.buffer.primary_selection()];
@@ -8646,6 +8650,8 @@ class MainWindow {
             return;
         }
         auto& st = *tab.ed;
+        const std::size_t typeover = st.typeover_pos;
+        st.typeover_pos = static_cast<std::size_t>(-1);
         if (wch == 0x7F) {
             return;  // Ctrl+Backspace: handled in handle_keydown
         }
@@ -8730,7 +8736,7 @@ class MainWindow {
             const bool is_closer = (wch == L')' || wch == L']' || wch == L'}');
             const bool enabled =
                 is_quote ? view_opts_.auto_close_quotes : view_opts_.auto_close_brackets;
-            if (enabled && (is_quote || is_closer) && st.typeover_pos == head &&
+            if (enabled && (is_quote || is_closer) && typeover == head &&
                 next == static_cast<char32_t>(wch)) {
                 tab.buffer.set_selections({Sel::caret(head + 1)});
                 st.typeover_pos = static_cast<std::size_t>(-1);
@@ -8759,7 +8765,13 @@ class MainWindow {
                 return;
             }
         }
-        st.typeover_pos = static_cast<std::size_t>(-1);
+        // typing inside an auto-closed pair keeps the pending closer reachable
+        if (typeover != static_cast<std::size_t>(-1) && tab.buffer.selections().size() == 1) {
+            const Sel& s0 = tab.buffer.selections()[0];
+            if (s0.is_empty() && s0.head <= typeover) {
+                st.typeover_pos = typeover + 1;
+            }
+        }
 
         if (overwrite_mode_) {
             auto sels = tab.buffer.selections();
@@ -8986,6 +8998,7 @@ class MainWindow {
         const std::size_t primary = single ? 0 : tab.buffer.primary_selection();
         tab.buffer.set_selections(std::move(nsels), primary);
         st.rect_active = false;
+        st.typeover_pos = static_cast<std::size_t>(-1);
         ensure_caret_visible();
         caret_visible_ = true;
         update_status_bar();
@@ -9421,7 +9434,11 @@ class MainWindow {
                     if (y < 0 || y >= crc.bottom || x >= crc.right ||
                         (x < self->text_origin_x(self->active_tab()) &&
                          self->active_tab().left_col > 0 && !self->drag_lines_)) {
-                        ::SetTimer(hwnd, kTimerAutoScroll, 40, nullptr);
+                        if (!self->autoscroll_timer_on_) {
+                            // do not re-arm on every move: that would postpone the tick forever
+                            self->autoscroll_timer_on_ = true;
+                            ::SetTimer(hwnd, kTimerAutoScroll, 40, nullptr);
+                        }
                     }
                     self->update_drag_selection(hwnd, x, y);
                     self->update_status_bar();
@@ -9577,6 +9594,7 @@ class MainWindow {
     bool in_scroll_hook_{false};
     std::array<std::size_t, 2> last_notified_top_{};
     std::array<std::size_t, 2> last_notified_left_{};
+    bool autoscroll_timer_on_{false};
     bool dnd_pending_{false};
     bool dnd_active_{false};
     std::size_t dnd_click_pos_{0};
