@@ -3911,6 +3911,33 @@ class MainWindow {
         sync_tabs_ui();
     }
 
+    /// Notepad++: a right-click outside the selection (or with none) moves the caret there.
+    void move_caret_for_context_menu(HWND canvas, POINT screen_pt) {
+        if (tabs_.empty()) {
+            return;
+        }
+        auto& tab = active_tab();
+        if (tab.hex_mode) {
+            return;
+        }
+        POINT cp = screen_pt;
+        ::ScreenToClient(canvas, &cp);
+        RECT rc{};
+        ::GetClientRect(canvas, &rc);
+        if (::PtInRect(&rc, cp) == 0 || cp.x < text_origin_x(tab)) {
+            return;  // margins keep their own behaviour
+        }
+        const std::size_t pos = hit_test_char_pos(canvas, tab, cp.x, cp.y);
+        for (const Sel& s : tab.buffer.selections()) {
+            if (!s.is_empty() && pos >= s.start() && pos <= s.end()) {
+                return;
+            }
+        }
+        tab.buffer.set_selections({Sel::caret(pos)});
+        invalidate_canvases();
+        update_status_bar();
+    }
+
     void show_editor_context_menu(POINT screen_pt) {
         const auto& tab = active_tab();
         const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
@@ -4884,6 +4911,13 @@ class MainWindow {
 
     static bool is_macro_recordable(UINT id) noexcept {
         return (id >= kCmdEditUndo && id < kCmdSearchFind) ||
+               (id > kCmdFoldLevelBase && id < kCmdThemeBase) ||  // fold levels, marks
+               id == kCmdEditShowHiddenLines || id == kCmdViewToggleFold ||
+               id == kCmdViewFoldAll || id == kCmdViewUnfoldAll || id == kCmdViewFoldCurrent ||
+               id == kCmdViewUnfoldCurrent || id == kCmdEditHideLines ||
+               id == kCmdEditMoveLineUp || id == kCmdEditMoveLineDown ||
+               (id >= kCmdCaseProperBlend && id < kCmd2b1End && id != kCmdSearchToggleExtended &&
+                id != kCmdSearchToggleDotNl && id != kCmdSearchMarkLinesOpt) ||
                (id >= kCmdXfSortNatural && id < kCmdViewHex) ||
                id == kCmdSearchFindNext || id == kCmdSearchFindPrev ||
                id == kCmdSearchSelFindNext || id == kCmdSearchSelFindPrev ||
@@ -10613,6 +10647,8 @@ class MainWindow {
                     self->active_pane_ = (target == self->canvas_right_) ? 1 : 0;
                     if (pt.x == -1 && pt.y == -1) {
                         ::GetCursorPos(&pt);
+                    } else {
+                        self->move_caret_for_context_menu(target, pt);
                     }
                     self->show_editor_context_menu(pt);
                     return 0;
