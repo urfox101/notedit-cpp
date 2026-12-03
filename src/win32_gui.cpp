@@ -382,6 +382,19 @@ std::string detect_language_for(const std::filesystem::path& p, std::string_view
     return id;
 }
 
+/// "ANSI" = the system code page. It maps onto file_io's code-page codecs, so it
+/// behaves (and round-trips) exactly like the matching Big5/GBK/Shift-JIS/1252 item;
+/// other system code pages leave the item greyed.
+std::optional<notedit::file_io::Encoding> ansi_encoding() {
+    switch (::GetACP()) {
+    case 950: return notedit::file_io::Encoding::Big5;
+    case 936: return notedit::file_io::Encoding::Gbk;
+    case 932: return notedit::file_io::Encoding::ShiftJis;
+    case 1252: return notedit::file_io::Encoding::Windows1252;
+    default: return std::nullopt;
+    }
+}
+
 std::size_t language_command_count() {
     return std::min<std::size_t>(highlight::languages().size(), 100);
 }
@@ -2332,7 +2345,6 @@ class MainWindow {
         case kCmdWinWindows:
         case kCmdSetPrefs:
         case kCmdSetShortcuts:
-        case kCmdEncAnsi: // file_io has no ANSI (system code page) codec yet
             return true;
         default:
             return false;
@@ -2367,6 +2379,8 @@ class MainWindow {
             case kCmdEditRandomCase:
             case kCmdSearchReplaceInSel:
                 return editable && has_sel;
+            case kCmdEncAnsi:
+                return text && ansi_encoding().has_value();
             case kCmdEditToggleComment:
             case kCmdCommentSet:
             case kCmdCommentRemove:
@@ -2564,6 +2578,8 @@ class MainWindow {
             return radio(tab.encoding == Encoding::ShiftJis);
         case kCmdEncAsWin1252:
             return radio(tab.encoding == Encoding::Windows1252);
+        case kCmdEncAnsi:
+            return radio(ansi_encoding().has_value() && tab.encoding == *ansi_encoding());
         case kCmdEolCrlf:
             return radio(tab.eol == file_io::Eol::Crlf);
         case kCmdEolLf:
@@ -7163,6 +7179,11 @@ class MainWindow {
             return true;
         case kCmdEncAsWin1252:
             reinterpret_encoding(file_io::Encoding::Windows1252);
+            return true;
+        case kCmdEncAnsi:
+            if (const auto enc = ansi_encoding()) {
+                reinterpret_encoding(*enc);
+            }
             return true;
         case kCmdMacroRecord:
             if (macro_recording_) {
