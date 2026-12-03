@@ -71,6 +71,7 @@ constexpr int kIdCanvasRight = 1004;
 constexpr int kIdSidebar = 1005;
 constexpr int kIdBottomList = 1006;
 constexpr int kIdToolbar = 1007;
+constexpr int kIdFuncFilter = 1008;
 constexpr UINT_PTR kTimerCaret = 2001;
 constexpr UINT_PTR kTimerRecovery = 2002;
 constexpr UINT kMsgFifDone = WM_APP + 101;
@@ -327,7 +328,7 @@ enum Cmd : UINT {
     kCmdResClear,
     kCmdResOpen,
 
-    kCmdLangBase = 6000,      // + index into kLanguageTable
+    kCmdLangBase = 6000,      // + index into highlight::languages()
     kCmdRecentBase = 6100,    // + index into settings_.recent_files
     kCmdWinDocBase = 6200,    // + tab index (window menu document list)
     kCmdMacroBase = 6500,     // + index into settings_.macros
@@ -367,28 +368,38 @@ enum Cmd : UINT {
     kCmdSearchToggleDotNl,
     kCmdSearchMarkLinesOpt,
     kCmd2b1End,
+    kCmdFuncSort,  // function list: 排序 toggle
 };
 
 constexpr std::size_t kMaxRecentFiles = 20;
 constexpr std::size_t kMaxWindowMenuDocs = 300;
 constexpr std::size_t kMaxMacros = 50;
 
-struct LanguageEntry {
-    const char* key;
-    const wchar_t* label;
-};
+/// Language-menu commands map to `highlight::languages()` indices (kCmdLangBase + i).
+std::string detect_language_for(const std::filesystem::path& p, std::string_view text) {
+    std::string id = highlight::detect_language(p.filename().string());
+    if (id == "plain") {
+        id = highlight::detect_language_from_content(text.substr(0, std::min<std::size_t>(text.size(), 512)));
+    }
+    return id;
+}
 
-/// Languages the highlighter understands; pass 2 can swap in a larger registry.
-constexpr LanguageEntry kLanguageTable[] = {
-    {"plain", L"純文字"},       {"c", L"C"},
-    {"cpp", L"C++"},            {"javascript", L"JavaScript"},
-    {"json", L"JSON"},          {"markdown", L"Markdown"},
-    {"powershell", L"PowerShell"}, {"python", L"Python"},
-    {"rust", L"Rust"},          {"shell", L"Shell"},
-    {"sql", L"SQL"},            {"toml", L"TOML"},
-    {"typescript", L"TypeScript"}, {"xml", L"XML / HTML"},
-    {"yaml", L"YAML"},
-};
+/// "ANSI" = the system code page. It maps onto file_io's code-page codecs, so it
+/// behaves (and round-trips) exactly like the matching Big5/GBK/Shift-JIS/1252 item;
+/// other system code pages leave the item greyed.
+std::optional<notedit::file_io::Encoding> ansi_encoding() {
+    switch (::GetACP()) {
+    case 950: return notedit::file_io::Encoding::Big5;
+    case 936: return notedit::file_io::Encoding::Gbk;
+    case 932: return notedit::file_io::Encoding::ShiftJis;
+    case 1252: return notedit::file_io::Encoding::Windows1252;
+    default: return std::nullopt;
+    }
+}
+
+std::size_t language_command_count() {
+    return std::min<std::size_t>(highlight::languages().size(), 100);
+}
 
 struct ToolbarItem {
     bool is_separator{false};
@@ -530,16 +541,6 @@ std::wstring language_display_name(std::string_view lang) {
     return L"純文字";
 }
 
-std::string_view line_comment_prefix(std::string_view lang) noexcept {
-    if (lang == "python" || lang == "powershell" || lang == "shell" || lang == "toml" ||
-        lang == "yaml") {
-        return "# ";
-    }
-    if (lang == "sql") {
-        return "-- ";
-    }
-    return "// ";
-}
 
 bool is_word_codepoint(char32_t cp) noexcept {
     if (cp < 0x80U) {
@@ -621,7 +622,7 @@ struct DocumentTab {
         if (!path.empty()) {
             return path.filename().wstring();
         }
-        return L"新文件 " + std::to_wstring(std::max(1, untitled_no));
+        return L"new " + std::to_wstring(std::max(1, untitled_no));  // Notepad++ naming
     }
 };
 
@@ -1530,6 +1531,11 @@ class MainWindow {
             ::CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", L"",
                               WS_CHILD | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, 0, 0, 0,
                               hwnd_, reinterpret_cast<HMENU>(kIdSidebar), hinst_, nullptr);
+        func_filter_edit_ = ::CreateWindowExW(
+            WS_EX_CLIENTEDGE, L"EDIT", L"", WS_CHILD | ES_AUTOHSCROLL, 0, 0, 0, 0, hwnd_,
+            reinterpret_cast<HMENU>(static_cast<INT_PTR>(kIdFuncFilter)), hinst_, nullptr);
+        ::SendMessageW(func_filter_edit_, EM_SETCUEBANNER, TRUE,
+                       reinterpret_cast<LPARAM>(L"搜尋函式"));
         bottom_hwnd_ = ::CreateWindowExW(
             WS_EX_CLIENTEDGE, L"LISTBOX", L"",
             WS_CHILD | WS_VSCROLL | WS_HSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT, 0, 0, 0, 0,
@@ -1704,7 +1710,7 @@ class MainWindow {
                     DocumentTab tab;
                     if (!sn.original_path.empty()) {
                         tab.path = std::filesystem::path(sn.original_path);
-                        tab.language = highlight::detect_language(tab.path.filename().string());
+                        tab.language = detect_language_for(tab.path, sn.content);
                     }
                     tab.buffer.set_text(sn.content);
                     tabs_.push_back(std::move(tab));
@@ -2094,9 +2100,9 @@ class MainWindow {
         menu_add(s, kCmdSearchToggleRegex, L"使用規則運算式搜尋 (Regex)");
         menu_add(s, kCmdSearchToggleExtended, L"延伸模式 (\\n \\r \\t \\0 \\x...)");
         menu_add(s, kCmdSearchToggleDotNl, L". 可比對換行字元");
-        menu_add(s, kCmdSearchReplaceInSel, L"在選取範圍內全部取代");
-        menu_add(s, kCmdSearchFindAllCurrent, L"在目前文件中尋找全部");
-        menu_add(s, kCmdSearchFindAllOpen, L"在所有已開啟的文件中尋找全部");
+        menu_add(s, kCmdSearchReplaceInSel, L"在選取範圍中全部取代");
+        menu_add(s, kCmdSearchFindAllCurrent, L"在目前文件中全部尋找");
+        menu_add(s, kCmdSearchFindAllOpen, L"在所有開啟的文件中全部尋找");
         menu_sep(s);
         menu_add(s, kCmdSearchGotoLine, L"到(&G)...\tCtrl+G");
         menu_add(s, kCmdSearchGotoBracket, L"到對應括號(&M)\tCtrl+B");
@@ -2204,12 +2210,7 @@ class MainWindow {
 
         // 語言(L)
         lang_menu_ = menu_sub(bar, L"語言(&L)");
-        for (std::size_t i = 0; i < std::size(kLanguageTable); ++i) {
-            menu_add(lang_menu_, kCmdLangBase + static_cast<UINT>(i), kLanguageTable[i].label);
-            if (i == 0) {
-                menu_sep(lang_menu_);
-            }
-        }
+        fill_language_menu(lang_menu_);
 
         // 設定(T)
         HMENU t = menu_sub(bar, L"設定(&T)");
@@ -2351,7 +2352,6 @@ class MainWindow {
         case kCmdWinWindows:
         case kCmdSetPrefs:
         case kCmdSetShortcuts:
-        case kCmdEncAnsi: // file_io has no ANSI (system code page) codec yet
             return true;
         default:
             return false;
@@ -2386,6 +2386,8 @@ class MainWindow {
             case kCmdEditRandomCase:
             case kCmdSearchReplaceInSel:
                 return editable && has_sel;
+            case kCmdEncAnsi:
+                return text && ansi_encoding().has_value();
             case kCmdEditToggleComment:
             case kCmdCommentSet:
             case kCmdCommentRemove:
@@ -2537,8 +2539,8 @@ class MainWindow {
         const DocumentTab& tab = tabs_[tab_index_for_pane(active_pane_)];
         const auto radio = [](bool on) { return on ? 2 : 0; };
         const auto check = [](bool on) { return on ? 1 : 0; };
-        if (id >= kCmdLangBase && id < kCmdLangBase + std::size(kLanguageTable)) {
-            return radio(tab.language == kLanguageTable[id - kCmdLangBase].key);
+        if (id >= kCmdLangBase && id < kCmdLangBase + language_command_count()) {
+            return radio(tab.language == highlight::languages()[id - kCmdLangBase].id);
         }
         if (id >= kCmdWinDocBase && id < kCmdWinDocBase + kMaxWindowMenuDocs) {
             return radio(id - kCmdWinDocBase == tab_index_for_pane(active_pane_));
@@ -2567,6 +2569,8 @@ class MainWindow {
             return check(search_dot_nl_);
         case kCmdSearchMarkLinesOpt:
             return check(mark_bookmarks_lines_);
+        case kCmdFuncSort:
+            return check(func_sorted_);
         case kCmdEncAsUtf8:
             return radio(tab.encoding == Encoding::Utf8);
         case kCmdEncAsUtf8Bom:
@@ -2583,6 +2587,8 @@ class MainWindow {
             return radio(tab.encoding == Encoding::ShiftJis);
         case kCmdEncAsWin1252:
             return radio(tab.encoding == Encoding::Windows1252);
+        case kCmdEncAnsi:
+            return radio(ansi_encoding().has_value() && tab.encoding == *ansi_encoding());
         case kCmdEolCrlf:
             return radio(tab.eol == file_io::Eol::Crlf);
         case kCmdEolLf:
@@ -2804,6 +2810,119 @@ class MainWindow {
         }
     }
 
+    // ---------------------------------------------------------------- function list
+    /// Rows of the function list: a tree (classes, then indented members) or, with 排序,
+    /// a flat alphabetical list; the filter box keeps rows whose name contains its text.
+    void fill_function_list() {
+        ::SendMessageW(side_hwnd_, LB_RESETCONTENT, 0, 0);
+        func_rows_.clear();
+        wchar_t fbuf[256]{};
+        if (func_filter_edit_ != nullptr) {
+            ::GetWindowTextW(func_filter_edit_, fbuf, 256);
+        }
+        std::wstring filter = fbuf;
+        std::transform(filter.begin(), filter.end(), filter.begin(),
+                       [](wchar_t c) { return static_cast<wchar_t>(::towlower(c)); });
+        std::vector<std::size_t> order(side_symbols_.size());
+        for (std::size_t i = 0; i < order.size(); ++i) {
+            order[i] = i;
+        }
+        if (func_sorted_) {
+            std::stable_sort(order.begin(), order.end(), [this](std::size_t a, std::size_t b) {
+                return side_symbols_[a].name < side_symbols_[b].name;
+            });
+        }
+        for (const std::size_t i : order) {
+            const auto& sym = side_symbols_[i];
+            std::wstring name = to_wide(sym.name);
+            if (!filter.empty()) {
+                std::wstring low = name;
+                std::transform(low.begin(), low.end(), low.begin(),
+                               [](wchar_t c) { return static_cast<wchar_t>(::towlower(c)); });
+                if (low.find(filter) == std::wstring::npos) {
+                    continue;
+                }
+            }
+            const bool parent = !func_sorted_ && i + 1 < side_symbols_.size() &&
+                                side_symbols_[i + 1].depth > sym.depth;
+            std::wstring label(func_sorted_ ? 0 : sym.depth * 4, L' ');
+            label += parent ? L"▾ " : L"  ";
+            label += name;
+            ::SendMessageW(side_hwnd_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
+            func_rows_.push_back(i);
+        }
+        if (func_rows_.empty()) {
+            ::SendMessageW(side_hwnd_, LB_ADDSTRING, 0,
+                           reinterpret_cast<LPARAM>(side_symbols_.empty()
+                                                        ? L"（目前文件無偵測到的函式）"
+                                                        : L"（沒有符合的函式）"));
+        }
+        func_caret_row_ = -2;
+        highlight_function_at_caret();
+    }
+
+    /// Cheap change signature of the active document (length, lines, content hash).
+    std::size_t func_signature() {
+        if (tabs_.empty()) {
+            return 0;
+        }
+        const auto& b = active_tab().buffer;
+        const std::string& s = b.text();
+        const std::size_t h = s.size() <= (4U << 20) ? std::hash<std::string>{}(s) : s.size();
+        return h ^ (b.line_count() * 0x9E3779B97F4A7C15ULL);
+    }
+
+    /// Debounced refresh (called from the caret timer): rebuild once the text has stayed
+    /// unchanged for one tick; also keeps the symbol containing the caret selected.
+    void tick_function_list() {
+        if (side_mode_ != SideMode::Functions || tabs_.empty() || active_tab().hex_mode) {
+            return;
+        }
+        const std::size_t sig = func_signature();
+        if (sig != func_sig_seen_) {
+            func_sig_seen_ = sig;
+        } else if (sig != func_sig_built_) {
+            refresh_sidebar();
+            return;
+        }
+        highlight_function_at_caret();
+    }
+
+    void highlight_function_at_caret() {
+        if (tabs_.empty() || func_rows_.empty()) {
+            return;
+        }
+        const auto& tab = active_tab();
+        const std::size_t line =
+            tab.buffer.char_to_line(tab.buffer.selections()[tab.buffer.primary_selection()].head);
+        int best = -1;
+        std::size_t best_line = 0;
+        for (std::size_t r = 0; r < func_rows_.size(); ++r) {
+            const std::size_t l = side_symbols_[func_rows_[r]].line;
+            if (l <= line && (best < 0 || l >= best_line)) {
+                best = static_cast<int>(r);
+                best_line = l;
+            }
+        }
+        if (best != func_caret_row_) {
+            func_caret_row_ = best;
+            ::SendMessageW(side_hwnd_, LB_SETCURSEL, static_cast<WPARAM>(best), 0);
+        }
+    }
+
+    void jump_to_function_row(std::size_t row) {
+        if (row >= func_rows_.size() || tabs_.empty()) {
+            return;
+        }
+        const std::size_t line = side_symbols_[func_rows_[row]].line;
+        auto& tab = active_tab();
+        tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
+        ensure_line_visible(tab, line);
+        ensure_caret_visible();
+        sync_tabs_ui();
+        ::SetFocus(active_canvas());
+    }
+
     void refresh_sidebar() {
         if (side_hwnd_ == nullptr) {
             return;
@@ -2834,17 +2953,10 @@ class MainWindow {
         } else if (side_mode_ == SideMode::Functions && !tabs_.empty()) {
             const auto& tab = active_tab();
             side_symbols_ = workspace::extract_symbols(tab.language, tab.buffer.text());
-            if (side_symbols_.empty()) {
-                ::SendMessageW(side_hwnd_, LB_ADDSTRING, 0,
-                               reinterpret_cast<LPARAM>(L"（目前文件無偵測到的函式／標題）"));
-                return;
-            }
-            for (const auto& sym : side_symbols_) {
-                std::wstring label(sym.depth * 2, L' ');
-                label += to_wide(sym.name) + L"  (L" + std::to_wstring(sym.line + 1) + L")";
-                ::SendMessageW(side_hwnd_, LB_ADDSTRING, 0,
-                               reinterpret_cast<LPARAM>(label.c_str()));
-            }
+            func_sig_built_ = func_signature();
+            func_sig_seen_ = func_sig_built_;
+            fill_function_list();
+            return;
         } else if (side_mode_ == SideMode::DocList) {
             for (const auto& t : tabs_) {
                 const std::wstring label = (t.is_dirty() ? L"* " : L"   ") + t.tab_title();
@@ -2891,6 +3003,10 @@ class MainWindow {
     static std::wstring document_type_description(std::string_view lang) {
         if (lang == "plain") {
             return L"一般文字檔";
+        }
+        if (const auto* info = highlight::find_language(lang);
+            info != nullptr && !info->description.empty()) {
+            return to_wide(std::string(info->description));
         }
         if (lang == "markdown") {
             return L"Markdown 檔案";
@@ -3513,9 +3629,16 @@ class MainWindow {
             layout_incremental_bar(0, content_top + total_h, rc.right);
         }
 
+        const int filter_h = (side_w > 0 && side_mode_ == SideMode::Functions) ? dpi_scale(26) : 0;
+        if (func_filter_edit_ != nullptr) {
+            ::ShowWindow(func_filter_edit_, filter_h > 0 ? SW_SHOW : SW_HIDE);
+            if (filter_h > 0) {
+                ::MoveWindow(func_filter_edit_, 0, content_top, side_w, filter_h, TRUE);
+            }
+        }
         if (side_w > 0) {
             ::ShowWindow(side_hwnd_, SW_SHOW);
-            ::MoveWindow(side_hwnd_, 0, content_top, side_w, total_h, TRUE);
+            ::MoveWindow(side_hwnd_, 0, content_top + filter_h, side_w, total_h - filter_h, TRUE);
         } else {
             ::ShowWindow(side_hwnd_, SW_HIDE);
         }
@@ -3574,7 +3697,7 @@ class MainWindow {
             add_recent(path);
             tab.encoding = loaded.encoding;
             tab.eol = loaded.eol;
-            tab.language = highlight::detect_language(path.filename().string());
+            tab.language = detect_language_for(path, loaded.text);
             if (loaded.is_binary) {
                 tab.hex_mode = true;
                 tab.hex_buf = HexBuf::map_file(path);
@@ -3600,14 +3723,42 @@ class MainWindow {
         }
     }
 
+    /// "所有類型 (*.*)" then one entry per registry language with extensions.
+    static std::wstring language_file_filter() {
+        std::wstring f = L"所有類型 (*.*)";
+        f.push_back(L'\0');
+        f += L"*.*";
+        f.push_back(L'\0');
+        for (const auto& li : highlight::languages()) {
+            if (li.extensions.empty() && li.file_names.empty()) {
+                continue;
+            }
+            std::wstring pats;
+            for (const auto e : li.extensions) {
+                pats += (pats.empty() ? L"*." : L";*.") + to_wide(std::string(e));
+            }
+            for (const auto n : li.file_names) {
+                pats += (pats.empty() ? L"" : L";") + to_wide(std::string(n));
+            }
+            const std::wstring name = li.id == "plain"
+                                          ? std::wstring(L"純文字 (Normal text)")
+                                          : to_wide(std::string(li.display_name));
+            f += name + L" (" + pats + L")";
+            f.push_back(L'\0');
+            f += pats;
+            f.push_back(L'\0');
+        }
+        f.push_back(L'\0');
+        return f;
+    }
+
     void cmd_file_open() {
         wchar_t file_buf[4096]{};
         OPENFILENAMEW ofn{};
         ofn.lStructSize = sizeof(ofn);
         ofn.hwndOwner = hwnd_;
-        ofn.lpstrFilter = L"所有檔案 "
-                          L"(*.*)\0*.*\0文字與程式碼\0*.txt;*.md;*.ps1;*.cpp;*.hpp;*.c;*.h;*.rs;*."
-                          L"py;*.json;*.xml\0";
+        const std::wstring filter = language_file_filter();
+        ofn.lpstrFilter = filter.c_str();
         ofn.lpstrFile = file_buf;
         ofn.nMaxFile = static_cast<DWORD>(std::size(file_buf));
         ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -3648,7 +3799,7 @@ class MainWindow {
                 tab.buffer.mark_saved();
             }
             tab.path = target;
-            tab.language = highlight::detect_language(target.filename().string());
+            tab.language = detect_language_for(target, tab.buffer.text());
             sync_tabs_ui();
         } catch (const std::exception& e) {
             ::MessageBoxW(hwnd_, to_wide(e.what()).c_str(), L"儲存失敗", MB_ICONERROR | MB_OK);
@@ -3671,6 +3822,7 @@ class MainWindow {
     static DWORD WINAPI fif_worker_proc(LPVOID raw) {
         std::unique_ptr<FifWorkerArg> arg(static_cast<FifWorkerArg*>(raw));
         FifAsyncResult res;
+        res.needle = arg->params.needle;
         try {
             const auto q = search::compile(
                 arg->params.needle, search::SearchOptions{false, false, arg->params.use_regex});
@@ -3749,14 +3901,32 @@ class MainWindow {
         }
         fif_hit_tab_.assign(fif_hits_.size(), -1);
         fif_hit_len_.assign(fif_hits_.size(), 0);
-        for (std::size_t i = 0; i < fif_hits_.size(); ++i) {
-            const auto& h = fif_hits_[i];
-            const std::wstring row = h.path.wstring() + L":" + std::to_wstring(h.line) + L":" +
-                                     std::to_wstring(h.col) + L"  " + to_wide(h.preview);
+        // Notepad++ layout: header, one row per file, indented `行 n: text` rows per hit.
+        const auto add_row = [this](const std::wstring& row, LPARAM data) {
             const LRESULT at =
                 ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(row.c_str()));
-            ::SendMessageW(bottom_hwnd_, LB_SETITEMDATA, static_cast<WPARAM>(at),
-                           static_cast<LPARAM>(i + 1));
+            ::SendMessageW(bottom_hwnd_, LB_SETITEMDATA, static_cast<WPARAM>(at), data);
+        };
+        std::size_t files = 0;
+        for (std::size_t i = 0; i < fif_hits_.size(); ++i) {
+            if (i == 0 || fif_hits_[i].path != fif_hits_[i - 1].path) {
+                ++files;
+            }
+        }
+        add_row(L"搜尋 \"" + to_wide(res.needle) + L"\" (在 " + std::to_wstring(files) +
+                    L" 個檔案中找到 " + std::to_wstring(fif_hits_.size()) + L" 個結果)",
+                0);
+        for (std::size_t i = 0; i < fif_hits_.size(); ++i) {
+            const auto& h = fif_hits_[i];
+            if (i == 0 || h.path != fif_hits_[i - 1].path) {
+                std::size_t n = 0;
+                for (std::size_t j = i; j < fif_hits_.size() && fif_hits_[j].path == h.path; ++j) {
+                    ++n;
+                }
+                add_row(L"  " + h.path.wstring() + L" (" + std::to_wstring(n) + L" 個結果)", 0);
+            }
+            add_row(L"    行 " + std::to_wstring(h.line) + L": " + to_wide(h.preview),
+                    static_cast<LPARAM>(i + 1));
         }
     }
 
@@ -3862,36 +4032,6 @@ class MainWindow {
             tab.top_line = 0;
         }
         sync_tabs_ui();
-    }
-
-    void toggle_line_comment() {
-        auto& tab = active_tab();
-        if (tab.hex_mode) {
-            return;
-        }
-        const std::string_view prefix = line_comment_prefix(tab.language);
-        const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
-        const std::size_t l0 = tab.buffer.char_to_line(sel.start());
-        const std::size_t l1 = tab.buffer.char_to_line(sel.end());
-
-        std::vector<TextEdit> edits;
-        for (std::size_t l = l0; l <= l1; ++l) {
-            const std::string_view lt = tab.buffer.line_text(l);
-            std::size_t indent = 0;
-            while (indent < lt.size() && (lt[indent] == ' ' || lt[indent] == '\t')) {
-                ++indent;
-            }
-            const std::size_t line_c0 = tab.buffer.line_to_char(l) + indent;
-            if (lt.substr(indent).starts_with(prefix)) {
-                edits.push_back(TextEdit{line_c0, line_c0 + prefix.size(), {}});
-            } else {
-                edits.push_back(TextEdit{line_c0, line_c0, std::string(prefix)});
-            }
-        }
-        if (!edits.empty()) {
-            tab.buffer.apply_edits(edits);
-            sync_tabs_ui();
-        }
     }
 
     void jump_diff(bool forward) {
@@ -4149,7 +4289,7 @@ class MainWindow {
             const bool renamed = tab.path != target;
             tab.path = target;
             if (renamed) {
-                tab.language = highlight::detect_language(target.filename().string());
+                tab.language = detect_language_for(target, tab.buffer.text());
             }
             tab.disk_time = query_disk_time(target);
             add_recent(target);
@@ -4363,7 +4503,7 @@ class MainWindow {
             return;
         }
         tab.path = target;
-        tab.language = highlight::detect_language(target.filename().string());
+        tab.language = detect_language_for(target, tab.buffer.text());
         tab.disk_time = query_disk_time(target);
         add_recent(target);
         sync_tabs_ui();
@@ -5742,11 +5882,42 @@ class MainWindow {
         return m;
     }
 
+    /// Notepad++ layout: 純文字 (Normal text) first, then one submenu per initial letter;
+    /// a letter with a single language lists it directly.
+    void fill_language_menu(HMENU m) {
+        const auto& langs = highlight::languages();
+        const std::size_t n = language_command_count();
+        std::map<wchar_t, std::vector<std::size_t>> groups;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (langs[i].id == "plain") {
+                menu_add(m, kCmdLangBase + static_cast<UINT>(i), L"純文字 (Normal text)");
+                continue;
+            }
+            const std::wstring name = to_wide(std::string(langs[i].display_name));
+            wchar_t k = name.empty() ? L'#' : static_cast<wchar_t>(::towupper(name[0]));
+            if (k < L'A' || k > L'Z') {
+                k = L'#';
+            }
+            groups[k].push_back(i);
+        }
+        menu_sep(m);
+        for (const auto& [letter, items] : groups) {
+            HMENU target = m;
+            if (items.size() > 1) {
+                target = ::CreatePopupMenu();
+                ::AppendMenuW(m, MF_POPUP, reinterpret_cast<UINT_PTR>(target),
+                              std::wstring(1, letter).c_str());
+            }
+            for (const std::size_t i : items) {
+                menu_add(target, kCmdLangBase + static_cast<UINT>(i),
+                         to_wide(std::string(langs[i].display_name)).c_str());
+            }
+        }
+    }
+
     HMENU build_language_popup() {
         HMENU m = ::CreatePopupMenu();
-        for (std::size_t i = 0; i < std::size(kLanguageTable); ++i) {
-            menu_add(m, kCmdLangBase + static_cast<UINT>(i), kLanguageTable[i].label);
-        }
+        fill_language_menu(m);
         return m;
     }
 
@@ -5780,6 +5951,11 @@ class MainWindow {
         } else if (side_mode_ == SideMode::DocList) {
             menu_add(m, kCmdSideOpen, L"切換到此文件");
             menu_sep(m);
+        } else if (side_mode_ == SideMode::Functions) {
+            menu_add(m, kCmdFuncSort, L"排序");
+            menu_add(m, kCmdSideRefresh, L"重新載入");
+            track_popup(m, pt);
+            return;
         }
         menu_add(m, kCmdSideRefresh, L"重新整理");
         track_popup(m, pt);
@@ -6157,7 +6333,8 @@ class MainWindow {
         if (!dark) {
             return 0;
         }
-        const bool is_panel = ctl == side_hwnd_ || ctl == bottom_hwnd_ || ctl == inc_edit_;
+        const bool is_panel = ctl == side_hwnd_ || ctl == bottom_hwnd_ || ctl == inc_edit_ ||
+                              ctl == func_filter_edit_;
         ::SetTextColor(dc, frame_fg());
         ::SetBkColor(dc, is_panel ? to_colorref(chrome().palette.background) : frame_bg());
         return reinterpret_cast<LRESULT>(is_panel ? panel_bg_brush_ : frame_bg_brush_);
@@ -6487,7 +6664,7 @@ class MainWindow {
             ++files;
             total += hits.size();
             const std::wstring name = t.path.empty() ? t.tab_title() : t.path.wstring();
-            rows.push_back({L"  " + name + L" (" + std::to_wstring(hits.size()) + L" 個符合)", 0});
+            rows.push_back({L"  " + name + L" (" + std::to_wstring(hits.size()) + L" 個結果)", 0});
             for (const auto& h : hits) {
                 const std::size_t c0 = utf8::byte_to_char(text, h.start);
                 const std::size_t c1 = utf8::byte_to_char(text, h.end);
@@ -6499,14 +6676,15 @@ class MainWindow {
                 fif_hits_.push_back(fh);
                 fif_hit_tab_.push_back(static_cast<int>(ti));
                 fif_hit_len_.push_back(c1 - c0);
-                rows.push_back({L"\t第 " + std::to_wstring(line + 1) + L" 行: " +
+                rows.push_back({L"    行 " + std::to_wstring(line + 1) + L": " +
                                     to_wide(t.buffer.line_text(line)),
                                 static_cast<LPARAM>(fif_hits_.size())});
             }
         }
         ::SendMessageW(bottom_hwnd_, LB_RESETCONTENT, 0, 0);
-        const std::wstring header = L"搜尋 \"" + to_wide(pattern) + L"\" (" + std::to_wstring(total) +
-                                    L" 個符合，共 " + std::to_wstring(files) + L" 個文件)";
+        const std::wstring header = L"搜尋 \"" + to_wide(pattern) + L"\" (在 " +
+                                    std::to_wstring(files) + L" 個檔案中找到 " +
+                                    std::to_wstring(total) + L" 個結果)";
         ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(header.c_str()));
         for (const auto& r : rows) {
             const LRESULT at = ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0,
@@ -6626,6 +6804,12 @@ class MainWindow {
             case kCmdSearchMarkLinesOpt:
                 mark_bookmarks_lines_ = !mark_bookmarks_lines_;
                 return true;
+            case kCmdFuncSort:
+                func_sorted_ = !func_sorted_;
+                if (side_mode_ == SideMode::Functions) {
+                    fill_function_list();
+                }
+                return true;
             case kCmdSearchCount: {
                 const std::size_t n = count_in_document(needle, opts);
                 const std::wstring msg = L"計數：" + std::to_wstring(n) + L" 個符合項目。";
@@ -6660,8 +6844,8 @@ class MainWindow {
     bool handle_frame_command(UINT id) {
         auto& tab = active_tab();
         const std::size_t cur = active_index();
-        if (id >= kCmdLangBase && id < kCmdLangBase + std::size(kLanguageTable)) {
-            tab.language = kLanguageTable[id - kCmdLangBase].key;
+        if (id >= kCmdLangBase && id < kCmdLangBase + language_command_count()) {
+            tab.language = std::string(highlight::languages()[id - kCmdLangBase].id);
             sync_tabs_ui();
             return true;
         }
@@ -6953,9 +7137,6 @@ class MainWindow {
             sync_tabs_ui();
             return true;
         }
-        case kCmdEditJoinLines:
-            transform_document(textops::join_lines);
-            return true;
         case kCmdEditTrimBoth:
             transform_document(textops::trim_both);
             return true;
@@ -7132,6 +7313,11 @@ class MainWindow {
             return true;
         case kCmdEncAsWin1252:
             reinterpret_encoding(file_io::Encoding::Windows1252);
+            return true;
+        case kCmdEncAnsi:
+            if (const auto enc = ansi_encoding()) {
+                reinterpret_encoding(*enc);
+            }
             return true;
         case kCmdMacroRecord:
             if (macro_recording_) {
@@ -7445,18 +7631,6 @@ class MainWindow {
                 sync_tabs_ui();
             }
             break;
-        case kCmdEditDupLine: {
-            if (tab.hex_mode) {
-                break;
-            }
-            const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
-            const std::size_t line = tab.buffer.char_to_line(sel.head);
-            const std::string line_copy = std::string(tab.buffer.line_text(line)) + "\n";
-            const std::size_t pos = tab.buffer.line_to_char(line);
-            tab.buffer.apply_edits({TextEdit{pos, pos, line_copy}});
-            sync_tabs_ui();
-            break;
-        }
         case kCmdEditDelLine: {
             if (tab.hex_mode) {
                 break;
@@ -7467,9 +7641,6 @@ class MainWindow {
             sync_tabs_ui();
             break;
         }
-        case kCmdEditToggleComment:
-            toggle_line_comment();
-            break;
         case kCmdSearchFind:
             open_find_or_replace(false);
             break;
@@ -7585,33 +7756,6 @@ class MainWindow {
             tab.buffer.apply_edits(bookmarks::deletions(tab.buffer, tab.bookmarks));
             tab.bookmarks.clear();
             sync_tabs_ui();
-            break;
-        case kCmdXfSortNatural:
-            transform_document([](std::string_view s) {
-                return textops::reorder_lines(s, textops::LineOrder::Natural);
-            });
-            break;
-        case kCmdXfSortAsc:
-            transform_document([](std::string_view s) {
-                return textops::reorder_lines(s, textops::LineOrder::Ascending);
-            });
-            break;
-        case kCmdXfSortDesc:
-            transform_document([](std::string_view s) {
-                return textops::reorder_lines(s, textops::LineOrder::Descending);
-            });
-            break;
-        case kCmdXfReverse:
-            transform_document([](std::string_view s) {
-                return textops::reorder_lines(s, textops::LineOrder::Reverse);
-            });
-            break;
-        case kCmdXfUnique:
-            transform_document(textops::unique_lines);
-            break;
-        case kCmdXfDelEmpty:
-            transform_document(
-                [](std::string_view s) { return textops::delete_empty_lines(s, true); });
             break;
         case kCmdXfTrimLead:
             transform_document(textops::trim_leading);
@@ -10751,6 +10895,12 @@ class MainWindow {
                     }
                     return 0;
                 }
+                if (id == kIdFuncFilter && code == EN_CHANGE) {
+                    if (self->side_mode_ == SideMode::Functions) {
+                        self->fill_function_list();
+                    }
+                    return 0;
+                }
                 if (id == kIdSidebar) {
                     const LRESULT sel = ::SendMessageW(self->side_hwnd_, LB_GETCURSEL, 0, 0);
                     if (sel != LB_ERR) {
@@ -10773,15 +10923,8 @@ class MainWindow {
                                 self->open_file_path(row.path);
                                 ::SetFocus(self->active_canvas());
                             }
-                        } else if (self->side_mode_ == SideMode::Functions &&
-                                   code == LBN_SELCHANGE && idx < self->side_symbols_.size()) {
-                            const std::size_t line = self->side_symbols_[idx].line;
-                            auto& tab = self->active_tab();
-                            tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
-                            self->ensure_line_visible(tab, line);
-                            self->ensure_caret_visible();
-                            self->sync_tabs_ui();
-                            ::SetFocus(self->active_canvas());
+                        } else if (self->side_mode_ == SideMode::Functions && code == LBN_DBLCLK) {
+                            self->jump_to_function_row(idx);
                         }
                     }
                     return 0;
@@ -10871,6 +11014,7 @@ class MainWindow {
                         self->doc_map_last_top_ = self->active_tab().top_line;
                         self->refresh_doc_map();
                     }
+                    self->tick_function_list();
                 } else if (wp == kTimerRecovery) {
                     self->write_periodic_recovery();
                 }
@@ -11213,6 +11357,7 @@ class MainWindow {
 
     struct FifAsyncResult {
         bool is_replace{false};
+        std::string needle{};
         std::vector<search::FileHit> hits{};
         search::ReplaceInFilesReport report{};
         std::string error{};
@@ -11364,6 +11509,13 @@ class MainWindow {
     bool mark_bookmarks_lines_{false};
     std::vector<int> fif_hit_tab_{};          // per result hit: open-tab index, -1 = file on disk
     std::vector<std::size_t> fif_hit_len_{};  // per result hit: match length in characters
+    // pass 2b-2a: function list
+    HWND func_filter_edit_{nullptr};
+    std::vector<std::size_t> func_rows_{};  // list row -> side_symbols_ index
+    bool func_sorted_{false};
+    int func_caret_row_{-2};
+    std::size_t func_sig_seen_{0};
+    std::size_t func_sig_built_{0};
 };
 
 } // namespace
