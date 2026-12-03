@@ -1495,6 +1495,11 @@ class MainWindow {
             if (find_dialog_created_ && find_dialog_.pre_translate(&msg)) {
                 continue;
             }
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+            if (ac_handle_key(msg)) {
+                continue;
+            }
+#endif
             // Incremental search bar keys: Enter = next (Shift+Enter = previous), Esc closes.
             if (inc_edit_ != nullptr && msg.hwnd == inc_edit_ && msg.message == WM_KEYDOWN) {
                 if (msg.wParam == VK_RETURN) {
@@ -1517,6 +1522,9 @@ class MainWindow {
             macro_observe(msg);
             ::TranslateMessage(&msg);
             ::DispatchMessageW(&msg);
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+            ac_after_message(msg);
+#endif
             if (msg.message == WM_KEYUP || msg.message == WM_LBUTTONUP ||
                 msg.message == WM_MOUSEWHEEL) {
                 refresh_frame_light();
@@ -2603,6 +2611,9 @@ class MainWindow {
             {FCONTROL | FSHIFT | FVIRTKEY, 'U', kCmdEditUpper},
             {FCONTROL | FVIRTKEY, 'U', kCmdEditLower},
             {FCONTROL | FVIRTKEY, 'I', kCmdEditSplitLines},
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+        {FCONTROL | FVIRTKEY, VK_RETURN, kCmdEditAutoComplete},
+#endif
         {FCONTROL | FVIRTKEY, 'K', kCmdCommentSet},
         {FCONTROL | FSHIFT | FVIRTKEY, 'K', kCmdCommentRemove},
         {FCONTROL | FALT | FVIRTKEY, VK_RETURN, kCmdEditBlankAbove},
@@ -5804,6 +5815,162 @@ class MainWindow {
         }
     }
 #endif  // NOTEDIT_HAVE_DIALOGS_PREFS
+
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+    // ================================================================ word completion
+    /// Word range [start, caret) being completed; empty when the caret is not after a word.
+    std::pair<std::size_t, std::size_t> ac_prefix_range() {
+        const auto& tab = active_tab();
+        const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
+        if (!s.is_empty() || tab.buffer.selections().size() != 1) {
+            return {s.head, s.head};
+        }
+        const auto wr = autocomplete::word_range_at(tab.buffer.text(), s.head);
+        if (wr.empty() || wr.start >= s.head || wr.end != s.head) {
+            return {s.head, s.head};
+        }
+        return {wr.start, s.head};
+    }
+
+    /// Opens or refreshes the popup. `forced` (Ctrl+Enter) ignores the minimum length.
+    void show_autocomplete(bool forced) {
+        if (tabs_.empty() || active_tab().hex_mode || active_tab().read_only) {
+            ac_hide();
+            return;
+        }
+        const auto& tab = active_tab();
+        const auto [a, b] = ac_prefix_range();
+        const std::size_t min_len =
+            forced ? 1U : static_cast<std::size_t>(std::max(1, settings_.autocomplete_from_char));
+        if (b - a < min_len) {
+            ac_hide();
+            return;
+        }
+        const std::string& text = tab.buffer.text();
+        const std::size_t b0 = utf8::char_to_byte(text, a);
+        const std::size_t b1 = utf8::char_to_byte(text, b);
+        const std::string prefix = text.substr(b0, b1 - b0);
+        ac_items_ = autocomplete::collect_word_completions(text, prefix, 50, true);
+        if (ac_items_.empty()) {
+            ac_hide();
+            return;
+        }
+        if (ac_popup_ == nullptr) {
+            ac_popup_ = ::CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE,
+                                          L"LISTBOX", L"",
+                                          WS_POPUP | WS_BORDER | WS_VSCROLL | LBS_NOTIFY |
+                                              LBS_NOINTEGRALHEIGHT,
+                                          0, 0, 0, 0, hwnd_, nullptr, hinst_, nullptr);
+            ::SendMessageW(ac_popup_, WM_SETFONT, reinterpret_cast<WPARAM>(ui_font_), TRUE);
+        }
+        ::SendMessageW(ac_popup_, LB_RESETCONTENT, 0, 0);
+        int widest = 0;
+        for (const auto& w : ac_items_) {
+            const std::wstring ws = to_wide(w);
+            ::SendMessageW(ac_popup_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(ws.c_str()));
+            widest = std::max(widest, static_cast<int>(ws.size()));
+        }
+        ::SendMessageW(ac_popup_, LB_SETCURSEL, 0, 0);
+        // Position under the caret (folded / wrapped rows are approximated by line index).
+        HWND canvas = active_canvas();
+        const std::size_t ln = tab.buffer.char_to_line(b);
+        const std::size_t cell =
+            char_index_to_cell_col(tab.buffer.line_text(ln), a - tab.buffer.line_to_char(ln));
+        POINT pt{text_origin_x(tab) +
+                     static_cast<int>(cell > tab.left_col ? cell - tab.left_col : 0) * char_w_,
+                 static_cast<int>(ln > tab.top_line ? ln - tab.top_line + 1 : 1) * line_h_};
+        ::ClientToScreen(canvas, &pt);
+        const int item_h = static_cast<int>(::SendMessageW(ac_popup_, LB_GETITEMHEIGHT, 0, 0));
+        const int rows = std::min<int>(static_cast<int>(ac_items_.size()), 10);
+        const int w = std::clamp(widest * dpi_scale(9) + dpi_scale(30), dpi_scale(120), dpi_scale(420));
+        const int h = rows * item_h + dpi_scale(4);
+        ::SetWindowPos(ac_popup_, HWND_TOPMOST, pt.x, pt.y, w, h, SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        ac_active_ = true;
+    }
+
+    void ac_hide() {
+        if (ac_popup_ != nullptr && ac_active_) {
+            ::ShowWindow(ac_popup_, SW_HIDE);
+        }
+        ac_active_ = false;
+    }
+
+    /// Replaces the typed prefix with the chosen word (one undo step).
+    void ac_accept() {
+        const LRESULT sel = ::SendMessageW(ac_popup_, LB_GETCURSEL, 0, 0);
+        const auto [a, b] = ac_prefix_range();
+        ac_hide();
+        if (sel == LB_ERR || static_cast<std::size_t>(sel) >= ac_items_.size() || a == b) {
+            return;
+        }
+        auto& tab = active_tab();
+        SelEdit e;
+        e.start = a;
+        e.end = b;
+        e.text = ac_items_[static_cast<std::size_t>(sel)];
+        e.caret = utf8::char_count(e.text);
+        apply_selection_edits(tab, {std::move(e)}, EditKind::Other);
+        sync_tabs_ui();
+    }
+
+    /// Keys for the open popup (focus stays in the editor). Returns true when consumed.
+    bool ac_handle_key(const MSG& msg) {
+        if (!ac_active_) {
+            return false;
+        }
+        if (msg.message == WM_KEYDOWN && msg.hwnd == active_canvas()) {
+            const LRESULT cur = ::SendMessageW(ac_popup_, LB_GETCURSEL, 0, 0);
+            const int n = static_cast<int>(ac_items_.size());
+            int next = static_cast<int>(cur);
+            switch (msg.wParam) {
+            case VK_UP: next = std::max(0, next - 1); break;
+            case VK_DOWN: next = std::min(n - 1, next + 1); break;
+            case VK_PRIOR: next = std::max(0, next - 9); break;
+            case VK_NEXT: next = std::min(n - 1, next + 9); break;
+            case VK_RETURN:
+            case VK_TAB:
+                ac_accept();
+                return true;
+            case VK_ESCAPE:
+                ac_hide();
+                return true;
+            case VK_LEFT:
+            case VK_RIGHT:
+            case VK_HOME:
+            case VK_END:
+                ac_hide();
+                return false;
+            default:
+                return false;
+            }
+            ::SendMessageW(ac_popup_, LB_SETCURSEL, static_cast<WPARAM>(next), 0);
+            return true;
+        }
+        if (msg.message == WM_LBUTTONDBLCLK && msg.hwnd == ac_popup_) {
+            ac_accept();
+            return true;
+        }
+        if ((msg.message == WM_LBUTTONDOWN || msg.message == WM_NCLBUTTONDOWN) &&
+            msg.hwnd != ac_popup_) {
+            ac_hide();
+        }
+        return false;
+    }
+
+    /// After a character reached the editor: filter the open popup, or open it while
+    /// typing when 自動完成 is on and the word is long enough.
+    void ac_after_message(const MSG& msg) {
+        if (msg.message != WM_CHAR || tabs_.empty() || msg.hwnd != active_canvas()) {
+            if (msg.message == WM_KILLFOCUS) {
+                ac_hide();
+            }
+            return;
+        }
+        if (ac_active_ || settings_.autocomplete) {
+            show_autocomplete(false);
+        }
+    }
+#endif  // NOTEDIT_HAVE_AUTOCOMPLETE
 
     /// Text prompt: the dialogs module's input box when available.
     std::optional<std::wstring> ask_text(const std::wstring& title, const std::wstring& prompt,
@@ -12159,6 +12326,11 @@ class MainWindow {
     bool find_whole_word_{false};
     bool find_wrap_{true};
     dialogs::RunMacroChoice last_run_macro_choice_{};
+#if NOTEDIT_HAVE_AUTOCOMPLETE
+    HWND ac_popup_{nullptr};
+    bool ac_active_{false};
+    std::vector<std::string> ac_items_{};
+#endif
     dialogs::ColumnEditorResult last_column_editor_{};
     wchar_t find_buf_[256]{};
     wchar_t replace_buf_[256]{};
