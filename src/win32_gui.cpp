@@ -634,6 +634,9 @@ struct DocumentTab {
     int untitled_no{0};
     std::shared_ptr<editor::EditorDocState> ed{std::make_shared<editor::EditorDocState>()};
     mutable LineCharIndex lci{};
+    // widest line in cells (horizontal scroll range), per text version
+    mutable std::size_t hmax{0};
+    mutable std::uint64_t hmax_version{~std::uint64_t{0}};
 
     bool is_pristine_untitled() const noexcept {
         return path.empty() && !hex_mode && !buffer.is_modified() && buffer.byte_length() == 0;
@@ -2786,6 +2789,34 @@ class MainWindow {
         return std::max(1, static_cast<int>((rc.bottom - rc.top) / line_h_));
     }
 
+    std::size_t line_cells(std::string_view lt) const {
+        return char_index_to_cell_col(lt, utf8::char_count(lt));
+    }
+
+    /// Widest line of the document in cells. On big documents an edit only widens the
+    /// cached value by the caret line; the exact rescan runs when typing pauses.
+    std::size_t doc_max_cols(const DocumentTab& tab, bool exact) const {
+        const std::uint64_t ver = sync_line_state(tab).text_version;
+        if (tab.hmax_version == ver && !exact) {
+            return tab.hmax;
+        }
+        const std::size_t n = tab.buffer.line_count();
+        if (!exact && n >= kFoldDeferLines && tab.hmax_version != ~std::uint64_t{0}) {
+            const Sel& s = tab.buffer.selections()[tab.buffer.primary_selection()];
+            tab.hmax = std::max(tab.hmax,
+                                line_cells(tab.buffer.line_text(t_char_to_line(tab, s.head))));
+            ::SetTimer(hwnd_, kTimerFoldDefer, 300, nullptr);
+        } else {
+            std::size_t m = 0;
+            for (std::size_t l = 0; l < n; ++l) {
+                m = std::max(m, line_cells(tab.buffer.line_text(l)));
+            }
+            tab.hmax = m;
+        }
+        tab.hmax_version = ver;
+        return tab.hmax;
+    }
+
     void update_scrollbars_for(HWND canvas, DocumentTab& tab) {
         if (canvas == nullptr) {
             return;
@@ -2831,9 +2862,24 @@ class MainWindow {
         sih.cbSize = sizeof(sih);
         sih.fMask = SIF_RANGE | SIF_PAGE | SIF_POS;
         sih.nMin = 0;
-        sih.nMax = settings_.word_wrap
+        // Real content width (hidden when nothing overflows or word wrap is on): the
+        // cached document maximum plus the rows on screen.
+        std::size_t content_cols = 0;
+        if (!settings_.word_wrap && !tab.hex_mode) {
+            content_cols = doc_max_cols(tab, false);
+            const std::size_t first = tab.top_line;
+            const std::size_t last =
+                std::min(tab.buffer.line_count(), first + static_cast<std::size_t>(page_lines) + 1);
+            for (std::size_t l = first; l < last; ++l) {
+                content_cols = std::max(content_cols, line_cells(tab.buffer.line_text(l)));
+            }
+            content_cols += 2;  // room for the caret after the last character
+        }
+        sih.nMax = settings_.word_wrap || tab.hex_mode
                        ? 0
-                       : std::max(240, static_cast<int>(tab.left_col) + page_cols);
+                       : std::max(static_cast<int>(content_cols),
+                                  static_cast<int>(tab.left_col) + (tab.left_col > 0 ? page_cols : 0)) -
+                             1;
         sih.nPage = static_cast<UINT>(page_cols);
         sih.nPos = static_cast<int>(tab.left_col);
         ::SetScrollInfo(canvas, SB_HORZ, &sih, TRUE);
@@ -9291,10 +9337,13 @@ class MainWindow {
         }
         fold_flush_ = true;
         refresh_fold_cache(tabs_[tab_index_for_pane(0)]);
+        doc_max_cols(tabs_[tab_index_for_pane(0)], true);
         if (split_view_) {
             refresh_fold_cache(tabs_[tab_index_for_pane(1)]);
+            doc_max_cols(tabs_[tab_index_for_pane(1)], true);
         }
         fold_flush_ = false;
+        update_scrollbars();
         invalidate_canvases();
     }
 
