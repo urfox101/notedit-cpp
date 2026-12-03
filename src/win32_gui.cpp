@@ -3200,50 +3200,177 @@ class MainWindow {
         return st.any_hidden && line < st.hidden.size() && st.hidden[line] != 0;
     }
 
-    static void shift_line_state(editor::EditorDocState& st, std::size_t pivot,
-                                 std::ptrdiff_t delta) {
-        auto shift = [&](std::size_t l, bool& keep) -> std::size_t {
-            keep = true;
-            if (l <= pivot) {
-                return l;
+    static constexpr std::size_t kFullCompareLimit = std::size_t{16} << 20;
+
+    /// Detects any edit made since the last call (by whoever: typing, find/replace, undo,
+    /// paste, transforms, frame commands) by diffing against a per-document snapshot, and
+    /// remaps every line-indexed item (bookmarks, collapsed folds, hidden ranges).
+    /// Every editor entry point reaches this through refresh_fold_cache().
+    editor::EditorDocState& sync_line_state(const DocumentTab& ctab) const {
+        // DocumentTab objects live in the non-const tabs_ vector; paint only holds a const view.
+        auto& tab = const_cast<DocumentTab&>(ctab);
+        auto& st = *tab.ed;
+        const std::string& cur = tab.buffer.text();
+        if (!st.snap_valid) {
+            st.snapshot = cur;
+            st.snap_valid = true;
+            ++st.text_version;
+            return st;
+        }
+        const std::string& old = st.snapshot;
+        if (old.size() == cur.size()) {
+            if (cur.size() <= kFullCompareLimit) {
+                if (std::memcmp(old.data(), cur.data(), cur.size()) == 0) {
+                    return st;
+                }
+            } else {
+                bool same = true;
+                const std::size_t step = cur.size() / 64;
+                for (std::size_t i = 0; i < 64 && same; ++i) {
+                    const std::size_t off = i * step;
+                    same = std::memcmp(old.data() + off, cur.data() + off,
+                                       std::min<std::size_t>(4096, cur.size() - off)) == 0;
+                }
+                if (same) {
+                    return st;
+                }
             }
-            if (delta < 0 && l <= pivot + static_cast<std::size_t>(-delta)) {
-                keep = false;
-                return l;
+        }
+        const std::size_t minlen = std::min(old.size(), cur.size());
+        std::size_t p = static_cast<std::size_t>(
+            std::mismatch(old.begin(), old.begin() + static_cast<std::ptrdiff_t>(minlen),
+                          cur.begin())
+                .first -
+            old.begin());
+        std::size_t s = 0;
+        while (s < minlen - p && old[old.size() - 1 - s] == cur[cur.size() - 1 - s]) {
+            ++s;
+        }
+        if (p == minlen && old.size() == cur.size()) {
+            return st;
+        }
+        const std::size_t old_end = old.size() - s;
+        const std::size_t new_end = cur.size() - s;
+        const auto pb = old.begin();
+        const std::size_t a =
+            static_cast<std::size_t>(std::count(pb, pb + static_cast<std::ptrdiff_t>(p), '\n'));
+        const std::size_t old_nl = static_cast<std::size_t>(
+            std::count(pb + static_cast<std::ptrdiff_t>(p), pb + static_cast<std::ptrdiff_t>(old_end), '\n'));
+        const auto cb = cur.begin();
+        const std::size_t new_nl = static_cast<std::size_t>(
+            std::count(cb + static_cast<std::ptrdiff_t>(p), cb + static_cast<std::ptrdiff_t>(new_end), '\n'));
+        const std::ptrdiff_t delta =
+            static_cast<std::ptrdiff_t>(new_nl) - static_cast<std::ptrdiff_t>(old_nl);
+        std::size_t line_a_start = p;
+        while (line_a_start > 0 && old[line_a_start - 1] != '\n') {
+            --line_a_start;
+        }
+
+        // Start offsets of the touched old lines a .. a+old_nl.
+        std::vector<std::size_t> old_starts{line_a_start};
+        for (std::size_t i = p; i < old_end; ++i) {
+            if (old[i] == '\n') {
+                old_starts.push_back(i + 1);
             }
-            return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(l) + delta);
+        }
+        auto line_text_at = [](const std::string& t, std::size_t start) {
+            const std::size_t e = t.find('\n', start);
+            return std::string_view{t}.substr(start, (e == std::string::npos ? t.size() : e) - start);
         };
+        // Lazily built map: text of each touched new line -> new line index.
+        std::multimap<std::string_view, std::size_t> new_lines;
+        bool new_lines_built = false;
+        auto remap_by_text = [&](std::string_view text) -> std::optional<std::size_t> {
+            if (!new_lines_built) {
+                new_lines_built = true;
+                std::size_t idx = a;
+                new_lines.emplace(line_text_at(cur, line_a_start), idx);
+                for (std::size_t i = p; i < new_end; ++i) {
+                    if (cur[i] == '\n') {
+                        new_lines.emplace(line_text_at(cur, i + 1), ++idx);
+                    }
+                }
+            }
+            const auto it = new_lines.find(text);
+            if (it == new_lines.end()) {
+                return std::nullopt;
+            }
+            const std::size_t r = it->second;
+            new_lines.erase(it);
+            return r;
+        };
+        auto map_line = [&](std::size_t l) -> std::optional<std::size_t> {
+            if (l < a) {
+                return l;
+            }
+            if (l > a + old_nl) {
+                return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(l) + delta);
+            }
+            const std::size_t start = old_starts[l - a];
+            if (start < p) {
+                return l;  // line keeps its head; edit happened inside it
+            }
+            if (start >= old_end) {
+                // line lies in the unchanged suffix (incl. pure insertion before it)
+                return static_cast<std::size_t>(static_cast<std::ptrdiff_t>(l) + delta);
+            }
+            if (const auto r = remap_by_text(line_text_at(old, start))) {
+                return r;
+            }
+            const std::size_t nl_pos = old.find('\n', start);
+            const bool fully_covered = nl_pos != std::string::npos && nl_pos < old_end;
+            if (l == a && !fully_covered) {
+                return a;
+            }
+            return std::nullopt;
+        };
+
+        std::set<std::size_t> nb;
+        for (const std::size_t l : tab.bookmarks) {
+            if (const auto m = map_line(l)) {
+                nb.insert(*m);
+            }
+        }
+        tab.bookmarks = std::move(nb);
         std::set<std::size_t> nc;
         for (const std::size_t l : st.collapsed) {
-            bool keep = true;
-            const std::size_t nl = shift(l, keep);
-            if (keep) {
-                nc.insert(nl);
+            if (const auto m = map_line(l)) {
+                nc.insert(*m);
             }
         }
         st.collapsed = std::move(nc);
         std::vector<std::pair<std::size_t, std::size_t>> nh;
-        for (const auto& [a, b] : st.hidden_ranges) {
-            bool ka = true;
-            bool kb = true;
-            const std::size_t na = shift(a, ka);
-            const std::size_t nb = shift(b, kb);
-            if (ka && kb && nb >= na) {
-                nh.emplace_back(na, nb);
+        for (const auto& [ha, hb] : st.hidden_ranges) {
+            std::vector<std::size_t> mapped;
+            for (std::size_t l = ha; l <= hb; ++l) {
+                if (const auto m = map_line(l)) {
+                    mapped.push_back(*m);
+                }
+            }
+            std::sort(mapped.begin(), mapped.end());
+            for (std::size_t i = 0; i < mapped.size();) {
+                std::size_t j = i;
+                while (j + 1 < mapped.size() && mapped[j + 1] <= mapped[j] + 1) {
+                    ++j;
+                }
+                nh.emplace_back(mapped[i], mapped[j]);
+                i = j + 1;
             }
         }
         st.hidden_ranges = std::move(nh);
+        st.rect_active = false;
+        st.typeover_pos = static_cast<std::size_t>(-1);
+        st.snapshot.replace(p, old_end - p, cur, p, new_end - p);
+        ++st.text_version;
+        ++st.fold_version;
+        return st;
     }
 
     editor::EditorDocState& refresh_fold_cache(const DocumentTab& tab) const {
-        auto& st = *tab.ed;
-        const editor::DocKey key = editor::make_doc_key(tab.buffer);
+        auto& st = sync_line_state(tab);
+        const editor::DocKey key{tab.buffer.byte_length(), tab.buffer.line_count(),
+                                 st.text_version};
         if (!(key == st.fold_key)) {
-            if (st.last_line_count != 0 && key.lines != st.last_line_count) {
-                shift_line_state(st, st.last_caret_line,
-                                 static_cast<std::ptrdiff_t>(key.lines) -
-                                     static_cast<std::ptrdiff_t>(st.last_line_count));
-            }
             st.fold_ranges = view_opts_.show_fold_margin || !st.collapsed.empty()
                                  ? compute_fold_ranges(tab)
                                  : std::vector<std::pair<std::size_t, std::size_t>>{};
@@ -3272,7 +3399,6 @@ class MainWindow {
                 st.fold_depth[l] = static_cast<std::uint16_t>(std::clamp(run, 0, 65535));
             }
             st.fold_key = key;
-            st.last_line_count = key.lines;
             ++st.fold_version;
         }
         if (st.fold_version_built != st.fold_version) {
@@ -3297,8 +3423,6 @@ class MainWindow {
             }
             st.fold_version_built = st.fold_version;
         }
-        const Sel& ps = tab.buffer.selections()[tab.buffer.primary_selection()];
-        st.last_caret_line = tab.buffer.char_to_line(ps.head);
         return st;
     }
 
