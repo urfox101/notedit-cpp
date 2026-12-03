@@ -852,3 +852,358 @@ TEST(Performance, LongLinesAreLinear) {
     }
     EXPECT_LT(time_for("markdown", md), 1.0);
 }
+
+// ------------------------------------------------------------------ function list symbols
+
+#include "notedit/workspace.hpp"
+
+namespace {
+
+using notedit::workspace::Symbol;
+using notedit::workspace::SymbolKind;
+
+std::vector<Symbol> syms(const std::string& lang, const std::string& text) {
+    return notedit::workspace::extract_symbols(lang, text);
+}
+
+const Symbol* find_sym(const std::vector<Symbol>& v, const std::string& name) {
+    for (const auto& s : v) {
+        if (s.name == name) {
+            return &s;
+        }
+    }
+    return nullptr;
+}
+
+} // namespace
+
+TEST(Symbols, CppFunctionsClassesMethodsAndNesting) {
+    const std::string src =
+        "namespace demo {\n"                         // 0
+        "class Widget : public Base {\n"             // 1
+        "public:\n"                                  // 2
+        "    Widget(int a) {}\n"                     // 3
+        "    void draw() const {\n"                  // 4
+        "        if (x) { call(); }\n"               // 5
+        "    }\n"                                    // 6
+        "};\n"                                       // 7
+        "// void commented(int a) {\n"               // 8
+        "const char* s = \"int fake(int a) {\";\n"   // 9
+        "int add(int a, int b)\n"                    // 10
+        "{\n"                                        // 11
+        "    return a + b;\n"                        // 12
+        "}\n"                                        // 13
+        "}\n"                                        // 14
+        "int Widget::size() const {\n"               // 15
+        "  return 1;\n"                              // 16
+        "}\n"                                        // 17
+        "enum class Color { Red };\n"                // 18
+        "template <typename T> T id(T v) { return v; }\n"; // 19
+    const auto v = syms("cpp", src);
+    ASSERT_NE(find_sym(v, "demo"), nullptr);
+    EXPECT_EQ(find_sym(v, "demo")->depth, 0U);
+    EXPECT_EQ(find_sym(v, "demo")->kind, SymbolKind::Namespace);
+    ASSERT_NE(find_sym(v, "Widget"), nullptr);
+    EXPECT_EQ(find_sym(v, "Widget")->depth, 1U);
+    EXPECT_EQ(find_sym(v, "Widget")->kind, SymbolKind::Class);
+    ASSERT_NE(find_sym(v, "draw"), nullptr);
+    EXPECT_EQ(find_sym(v, "draw")->depth, 2U);
+    EXPECT_EQ(find_sym(v, "draw")->kind, SymbolKind::Method);
+    ASSERT_NE(find_sym(v, "add"), nullptr);
+    EXPECT_EQ(find_sym(v, "add")->line, 10U);
+    EXPECT_EQ(find_sym(v, "add")->depth, 1U);
+    ASSERT_NE(find_sym(v, "Widget::size"), nullptr);
+    EXPECT_EQ(find_sym(v, "Widget::size")->depth, 0U);
+    EXPECT_EQ(find_sym(v, "commented"), nullptr);
+    EXPECT_EQ(find_sym(v, "fake"), nullptr);
+    EXPECT_EQ(find_sym(v, "call"), nullptr);
+    EXPECT_EQ(find_sym(v, "if"), nullptr);
+    ASSERT_NE(find_sym(v, "Color"), nullptr);
+    ASSERT_NE(find_sym(v, "id"), nullptr);
+    for (std::size_t i = 1; i < v.size(); ++i) {
+        EXPECT_LE(v[i - 1].line, v[i].line);
+    }
+}
+
+TEST(Symbols, JavaAndCsharp) {
+    const auto j = syms("java",
+                        "public class Foo extends Bar {\n"
+                        "  @Override\n"
+                        "  public void run() {\n"
+                        "    new Thread() { public void x() {} };\n"
+                        "  }\n"
+                        "  static int f(int a,\n"
+                        "               int b) {\n"
+                        "    return a;\n"
+                        "  }\n"
+                        "}\n");
+    ASSERT_NE(find_sym(j, "Foo"), nullptr);
+    ASSERT_NE(find_sym(j, "run"), nullptr);
+    EXPECT_EQ(find_sym(j, "run")->depth, 1U);
+    ASSERT_NE(find_sym(j, "f"), nullptr);
+    EXPECT_EQ(find_sym(j, "f")->line, 5U);
+    EXPECT_EQ(find_sym(j, "x"), nullptr);
+    const auto c = syms("csharp",
+                        "namespace A.B {\n"
+                        "  public class C {\n"
+                        "    [Test]\n"
+                        "    public async Task<int> Run() {\n"
+                        "      return 1;\n"
+                        "    }\n"
+                        "    public int P { get; set; }\n"
+                        "  }\n"
+                        "}\n");
+    ASSERT_NE(find_sym(c, "A.B"), nullptr);
+    ASSERT_NE(find_sym(c, "C"), nullptr);
+    ASSERT_NE(find_sym(c, "Run"), nullptr);
+    EXPECT_EQ(find_sym(c, "Run")->depth, 2U);
+}
+
+TEST(Symbols, PythonNestingAndComments) {
+    const auto v = syms("python",
+                        "class A:\n"
+                        "    def f(self):\n"
+                        "        def inner(): pass\n"
+                        "    # def commented(): pass\n"
+                        "    async def g(self): pass\n"
+                        "s = \"\"\"\ndef in_string(): pass\n\"\"\"\n"
+                        "def top(): pass\n");
+    ASSERT_NE(find_sym(v, "A"), nullptr);
+    EXPECT_EQ(find_sym(v, "A")->depth, 0U);
+    EXPECT_EQ(find_sym(v, "f")->depth, 1U);
+    EXPECT_EQ(find_sym(v, "f")->kind, SymbolKind::Method);
+    EXPECT_EQ(find_sym(v, "inner")->depth, 2U);
+    EXPECT_EQ(find_sym(v, "g")->depth, 1U);
+    EXPECT_EQ(find_sym(v, "top")->depth, 0U);
+    EXPECT_EQ(find_sym(v, "commented"), nullptr);
+    EXPECT_EQ(find_sym(v, "in_string"), nullptr);
+}
+
+TEST(Symbols, RustGoSwiftKotlinScalaPhp) {
+    const auto r = syms("rust",
+                        "pub struct S;\n"
+                        "impl S {\n"
+                        "    pub fn new() -> Self { S }\n"
+                        "}\n"
+                        "trait T {\n    fn t(&self);\n}\n"
+                        "// fn hidden() {}\n"
+                        "mod m {\n    pub fn inner() {}\n}\n");
+    EXPECT_NE(find_sym(r, "S"), nullptr);
+    ASSERT_NE(find_sym(r, "new"), nullptr);
+    EXPECT_EQ(find_sym(r, "new")->depth, 1U);
+    EXPECT_EQ(find_sym(r, "new")->kind, SymbolKind::Method);
+    EXPECT_NE(find_sym(r, "T"), nullptr);
+    EXPECT_NE(find_sym(r, "t"), nullptr);
+    EXPECT_EQ(find_sym(r, "hidden"), nullptr);
+    ASSERT_NE(find_sym(r, "inner"), nullptr);
+    EXPECT_EQ(find_sym(r, "inner")->depth, 1U);
+
+    const auto g = syms("go", "type T struct{}\nfunc (t *T) Run() {}\nfunc main() {}\n");
+    EXPECT_NE(find_sym(g, "T"), nullptr);
+    EXPECT_NE(find_sym(g, "T.Run"), nullptr);
+    EXPECT_NE(find_sym(g, "main"), nullptr);
+
+    const auto sw = syms("swift", "class A {\n  func f() {}\n  init() {}\n}\nstruct B {}\nprotocol P {}\n");
+    EXPECT_EQ(find_sym(sw, "f")->depth, 1U);
+    EXPECT_NE(find_sym(sw, "init"), nullptr);
+    EXPECT_NE(find_sym(sw, "P"), nullptr);
+
+    const auto kt = syms("kotlin", "data class D(val a: Int)\nfun top() {}\nclass K {\n  fun m() {}\n}\n");
+    EXPECT_NE(find_sym(kt, "D"), nullptr);
+    EXPECT_EQ(find_sym(kt, "m")->depth, 1U);
+    EXPECT_EQ(find_sym(kt, "top")->depth, 0U);
+
+    const auto sc = syms("scala", "object O {\n  def f(x: Int) = x\n}\ncase class C(a: Int)\ntrait T\n");
+    EXPECT_NE(find_sym(sc, "O"), nullptr);
+    EXPECT_EQ(find_sym(sc, "f")->depth, 1U);
+    EXPECT_NE(find_sym(sc, "C"), nullptr);
+    EXPECT_NE(find_sym(sc, "T"), nullptr);
+
+    const auto php = syms("php", "<?php\nclass A {\n  public function f() {}\n}\nfunction g() {}\n");
+    EXPECT_EQ(find_sym(php, "f")->depth, 1U);
+    EXPECT_NE(find_sym(php, "g"), nullptr);
+}
+
+TEST(Symbols, JavascriptAndTypescript) {
+    const auto v = syms("javascript",
+                        "function a() {}\n"
+                        "const b = (x) => x * 2;\n"
+                        "const c = async function() {};\n"
+                        "class K {\n"
+                        "  constructor() {}\n"
+                        "  static async m(a) {\n"
+                        "    helper(a) {}\n"
+                        "  }\n"
+                        "}\n"
+                        "// function nope() {}\n"
+                        "const s = 'function fake() {}';\n");
+    EXPECT_NE(find_sym(v, "a"), nullptr);
+    EXPECT_NE(find_sym(v, "b"), nullptr);
+    EXPECT_NE(find_sym(v, "c"), nullptr);
+    EXPECT_NE(find_sym(v, "K"), nullptr);
+    EXPECT_NE(find_sym(v, "constructor"), nullptr);
+    ASSERT_NE(find_sym(v, "m"), nullptr);
+    EXPECT_EQ(find_sym(v, "m")->depth, 1U);
+    EXPECT_EQ(find_sym(v, "nope"), nullptr);
+    EXPECT_EQ(find_sym(v, "fake"), nullptr);
+    const auto ts = syms("typescript", "interface I { x: number }\ntype T = { a: 1 };\nenum E { A }\nexport function f(): void {}\n");
+    EXPECT_NE(find_sym(ts, "I"), nullptr);
+    EXPECT_NE(find_sym(ts, "T"), nullptr);
+    EXPECT_NE(find_sym(ts, "E"), nullptr);
+    EXPECT_NE(find_sym(ts, "f"), nullptr);
+}
+
+TEST(Symbols, ScriptLanguages) {
+    EXPECT_NE(find_sym(syms("ruby", "module M\n  class A\n    def f?; end\n  end\nend\n"), "f?"), nullptr);
+    const auto rb = syms("ruby", "module M\n  class A\n    def self.go; end\n  end\nend\n");
+    ASSERT_NE(find_sym(rb, "self.go"), nullptr);
+    EXPECT_EQ(find_sym(rb, "self.go")->depth, 2U);
+    const auto lua = syms("lua", "local function a() end\nfunction M.b() end\nlocal c = function() end\n-- function d() end\n");
+    EXPECT_NE(find_sym(lua, "a"), nullptr);
+    EXPECT_NE(find_sym(lua, "M.b"), nullptr);
+    EXPECT_NE(find_sym(lua, "c"), nullptr);
+    EXPECT_EQ(find_sym(lua, "d"), nullptr);
+    const auto pl = syms("perl", "package Foo::Bar;\nsub run { }\n# sub no { }\n");
+    EXPECT_NE(find_sym(pl, "Foo::Bar"), nullptr);
+    EXPECT_NE(find_sym(pl, "run"), nullptr);
+    EXPECT_EQ(find_sym(pl, "no"), nullptr);
+    const auto ps = syms("powershell", "function Get-Thing {\n}\n<# function Hidden {} #>\nclass C {}\n");
+    EXPECT_NE(find_sym(ps, "Get-Thing"), nullptr);
+    EXPECT_EQ(find_sym(ps, "Hidden"), nullptr);
+    EXPECT_NE(find_sym(ps, "C"), nullptr);
+    const auto sh = syms("shell", "build() {\n  echo hi\n}\nfunction deploy {\n}\n# fn() {\n");
+    EXPECT_NE(find_sym(sh, "build"), nullptr);
+    EXPECT_NE(find_sym(sh, "deploy"), nullptr);
+    EXPECT_EQ(find_sym(sh, "fn"), nullptr);
+    EXPECT_NE(find_sym(syms("tcl", "proc foo {a} {}\nnamespace eval ns {}\n"), "foo"), nullptr);
+    EXPECT_NE(find_sym(syms("r", "f <- function(x) x\ng = function() 1\n"), "g"), nullptr);
+    EXPECT_NE(find_sym(syms("r", "f <- function(x) x\n"), "f"), nullptr);
+}
+
+TEST(Symbols, ClassicLanguages) {
+    const auto pas = syms("pascal", "procedure Foo;\nbegin end;\nfunction TBar.Baz: Integer;\n{ procedure Hidden; }\n");
+    EXPECT_NE(find_sym(pas, "Foo"), nullptr);
+    EXPECT_NE(find_sym(pas, "TBar.Baz"), nullptr);
+    EXPECT_EQ(find_sym(pas, "Hidden"), nullptr);
+    const auto vb = syms("vb", "Public Class A\n  Public Sub Run()\n  End Sub\n  Private Function F() As Integer\n  End Function\nEnd Class\n");
+    EXPECT_NE(find_sym(vb, "A"), nullptr);
+    ASSERT_NE(find_sym(vb, "Run"), nullptr);
+    EXPECT_EQ(find_sym(vb, "Run")->depth, 1U);
+    EXPECT_NE(find_sym(vb, "F"), nullptr);
+    const auto f = syms("fortran", "program p\ncontains\n  subroutine s()\n  end subroutine\n  integer function f(x)\n  end function\nend program\n");
+    EXPECT_NE(find_sym(f, "p"), nullptr);
+    EXPECT_NE(find_sym(f, "s"), nullptr);
+    EXPECT_NE(find_sym(f, "f"), nullptr);
+    const auto hs = syms("haskell", "module Main where\ndata T = A | B\nfoo :: Int -> Int\nfoo x = x\n  where bar :: Int\n");
+    EXPECT_NE(find_sym(hs, "T"), nullptr);
+    EXPECT_NE(find_sym(hs, "foo"), nullptr);
+    EXPECT_EQ(find_sym(hs, "bar"), nullptr);
+    const auto asmv = syms("asm", "start:\n  mov eax, 1\n; comment:\nmyproc PROC\n.L1:\n");
+    EXPECT_NE(find_sym(asmv, "start"), nullptr);
+    EXPECT_NE(find_sym(asmv, "myproc"), nullptr);
+    EXPECT_EQ(find_sym(asmv, "comment"), nullptr);
+    const auto bat = syms("batch", ":main\n:: comment\n  goto :eof\n:helper\n");
+    EXPECT_NE(find_sym(bat, "main"), nullptr);
+    EXPECT_NE(find_sym(bat, "helper"), nullptr);
+    EXPECT_EQ(bat.size(), 2U);
+    const auto objc = syms("objc", "@interface Foo : NSObject\n@end\n@implementation Foo\n- (void)bar:(int)x {\n}\n@end\nint main() {\n}\n");
+    EXPECT_NE(find_sym(objc, "Foo"), nullptr);
+    EXPECT_NE(find_sym(objc, "bar"), nullptr);
+    EXPECT_NE(find_sym(objc, "main"), nullptr);
+}
+
+TEST(Symbols, DocumentsAndConfigs) {
+    const auto md = syms("markdown", "# One\n## Two\n```\n# code\n```\n### Three\n<!-- # no -->\n");
+    ASSERT_EQ(md.size(), 3U);
+    EXPECT_EQ(md[0].name, "One");
+    EXPECT_EQ(md[0].depth, 0U);
+    EXPECT_EQ(md[2].name, "Three");
+    EXPECT_EQ(md[2].depth, 2U);
+    EXPECT_EQ(md[2].kind, SymbolKind::Heading);
+    const auto tex = syms("latex", "\\section{Intro}\n\\subsection*{Detail $x$}\n% \\section{no}\n\\section{Next}\n");
+    ASSERT_EQ(tex.size(), 3U);
+    EXPECT_EQ(tex[0].name, "Intro");
+    EXPECT_EQ(tex[1].name, "Detail $x$");
+    EXPECT_EQ(tex[1].depth, 1U);
+    EXPECT_EQ(tex[2].depth, 0U);
+    const auto ini = syms("ini", "[core]\nx=1\n; [no]\n[other]\n");
+    ASSERT_EQ(ini.size(), 2U);
+    EXPECT_EQ(ini[0].name, "core");
+    EXPECT_EQ(ini[0].kind, SymbolKind::Section);
+    const auto toml = syms("toml", "[package]\nname = \"x\"\n[[bin]]\n");
+    ASSERT_EQ(toml.size(), 2U);
+    EXPECT_EQ(toml[1].name, "bin");
+    const auto reg = syms("registry", "Windows Registry Editor Version 5.00\n[HKEY_CURRENT_USER\\Software\\X]\n\"a\"=\"b\"\n");
+    ASSERT_EQ(reg.size(), 1U);
+    EXPECT_EQ(reg[0].name, "HKEY_CURRENT_USER\\Software\\X");
+    const auto yaml = syms("yaml", "name: x\njobs:\n  build:\n    run: 1\n# top: no\n");
+    ASSERT_EQ(yaml.size(), 2U);
+    EXPECT_EQ(yaml[1].name, "jobs");
+}
+
+TEST(Symbols, SqlMakeCmakeDocker) {
+    const auto sql = syms("sql",
+                          "CREATE TABLE users (id int);\n"
+                          "create or replace function dbo.f() returns int as $$ $$;\n"
+                          "-- create table commented (x int);\n"
+                          "SELECT 'create table fake (x int)';\n"
+                          "CREATE VIEW IF NOT EXISTS v AS SELECT 1;\n"
+                          "CREATE UNIQUE INDEX ix ON t(a);\n");
+    ASSERT_NE(find_sym(sql, "users"), nullptr);
+    EXPECT_EQ(find_sym(sql, "users")->kind, SymbolKind::Table);
+    EXPECT_NE(find_sym(sql, "dbo.f"), nullptr);
+    EXPECT_EQ(find_sym(sql, "commented"), nullptr);
+    EXPECT_EQ(find_sym(sql, "fake"), nullptr);
+    EXPECT_NE(find_sym(sql, "v"), nullptr);
+    EXPECT_NE(find_sym(sql, "ix"), nullptr);
+    const auto mk = syms("makefile", "CC = gcc\n.PHONY: all\nall: main.o util.o\n\t$(CC) -o app\nmain.o: main.c\n# x: y\ndefine tpl\nendef\n");
+    EXPECT_NE(find_sym(mk, "all"), nullptr);
+    EXPECT_EQ(find_sym(mk, "all")->kind, SymbolKind::Target);
+    EXPECT_NE(find_sym(mk, "main.o"), nullptr);
+    EXPECT_NE(find_sym(mk, "tpl"), nullptr);
+    EXPECT_EQ(find_sym(mk, "CC"), nullptr);
+    EXPECT_EQ(find_sym(mk, ".PHONY"), nullptr);
+    const auto cm = syms("cmake", "project(demo)\nfunction(helper arg)\nendfunction()\nadd_executable(app main.cpp)\n# add_library(no x)\n");
+    EXPECT_NE(find_sym(cm, "demo"), nullptr);
+    EXPECT_NE(find_sym(cm, "helper"), nullptr);
+    EXPECT_NE(find_sym(cm, "app"), nullptr);
+    EXPECT_EQ(find_sym(cm, "no"), nullptr);
+    const auto dk = syms("dockerfile", "FROM golang:1.22 AS build\nRUN x\nFROM alpine\n");
+    EXPECT_NE(find_sym(dk, "build"), nullptr);
+    EXPECT_NE(find_sym(dk, "alpine"), nullptr);
+}
+
+TEST(Symbols, NoSymbolLanguagesAndUnknown) {
+    EXPECT_TRUE(syms("plain", "def f(): pass").empty());
+    EXPECT_TRUE(syms("json", "{\"a\": 1}").empty());
+    EXPECT_TRUE(syms("nope", "x").empty());
+    EXPECT_TRUE(syms("cpp", "").empty());
+}
+
+TEST(Symbols, LegacyIdsStillWork) {
+    EXPECT_NE(find_sym(syms("cs", "class A {\n void F() {}\n}\n"), "F"), nullptr);
+    EXPECT_NE(find_sym(syms("sh", "f() {\n}\n"), "f"), nullptr);
+}
+
+TEST(SymbolsPerformance, FiftyThousandLinesWellUnderASecond) {
+    std::string cpp;
+    std::string py;
+    std::string js;
+    for (int i = 0; i < 6000; ++i) {
+        cpp += "class C" + std::to_string(i) + " {\n void m(int a) {\n  x();\n }\n};\n// c\n\"s\";\nint f" +
+               std::to_string(i) + "() {\n}\n";
+        py += "class C" + std::to_string(i) + ":\n    def m(self):\n        pass\n\n# c\nx = 1\ndef f():\n    return 1\n\n";
+        js += "function f" + std::to_string(i) + "(a) {\n  return a;\n}\nconst g" + std::to_string(i) +
+              " = (x) => x;\nclass K" + std::to_string(i) + " {\n  m() {\n  }\n}\n\n";
+    }
+    for (const auto& [lang, text] : {std::pair<std::string, const std::string*>{"cpp", &cpp},
+                                      {"python", &py},
+                                      {"javascript", &js}}) {
+        const auto t0 = std::chrono::steady_clock::now();
+        const auto r = syms(lang, *text);
+        const double secs =
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+        EXPECT_GT(r.size(), 6000U) << lang;
+        EXPECT_LT(secs, 1.0) << lang;
+    }
+}
