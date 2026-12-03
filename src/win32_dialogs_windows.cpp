@@ -102,6 +102,28 @@ private:
     void on_theme_changed() override {
         if (HWND hdr = reinterpret_cast<HWND>(::SendMessageW(list_, LVM_GETHEADER, 0, 0)))
             detail::set_window_theme(hdr, dark() ? L"DarkMode_ItemsView" : nullptr);
+        ::RemoveWindowSubclass(list_, &WindowsDlg::list_proc, 1);
+        if (dark()) ::SetWindowSubclass(list_, &WindowsDlg::list_proc, 1, reinterpret_cast<DWORD_PTR>(this));
+    }
+
+    // Dark mode: the header's NM_CUSTOMDRAW goes to the list view, so recolour header text there.
+    static LRESULT CALLBACK list_proc(HWND h, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR ref) {
+        auto* self = reinterpret_cast<WindowsDlg*>(ref);
+        if (msg == WM_NOTIFY) {
+            auto* nm = reinterpret_cast<NMHDR*>(lp);
+            if (nm->code == NM_CUSTOMDRAW &&
+                nm->hwndFrom == reinterpret_cast<HWND>(::SendMessageW(h, LVM_GETHEADER, 0, 0))) {
+                auto* cd = reinterpret_cast<NMCUSTOMDRAW*>(lp);
+                if (cd->dwDrawStage == CDDS_PREPAINT) return CDRF_NOTIFYITEMDRAW;
+                if (cd->dwDrawStage == CDDS_ITEMPREPAINT) {
+                    ::SetTextColor(cd->hdc, self->text_color());
+                    return CDRF_DODEFAULT;
+                }
+            }
+        } else if (msg == WM_NCDESTROY) {
+            ::RemoveWindowSubclass(h, &WindowsDlg::list_proc, 1);
+        }
+        return ::DefSubclassProc(h, msg, wp, lp);
     }
 
     void on_dpi_changed() override {

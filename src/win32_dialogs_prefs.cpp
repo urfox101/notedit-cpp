@@ -73,6 +73,11 @@ private:
     std::array<std::vector<HWND>, kCategories.size()> pages_{};
     std::vector<BoolBind> bools_;
     std::vector<IntBind> ints_;
+    std::vector<HWND> ac_deps_;
+
+    void update_enabled() {
+        for (HWND h : ac_deps_) ::EnableWindow(h, m_.autocomplete ? TRUE : FALSE);
+    }
 
     // ----- building helpers -------------------------------------------------
     HWND reg(HWND h) {
@@ -226,6 +231,7 @@ private:
         y = 12;
         add_check(L"啟用自動完成(&E)", &M::autocomplete, x, y);
         add_int(L"從第幾個字元開始(&F):", &M::autocomplete_from_char, 1, 9, xi, y, 150);
+        ac_deps_.assign(pages_[7].end() - 3, pages_[7].end());  // label, edit, up-down
         y += 8;
         reg(group(L"自動插入", x, y, 260, 150));
         {
@@ -275,6 +281,7 @@ private:
             std::clamp(host_.initial_page, 0, static_cast<int>(kCategories.size()) - 1);
         ::SendMessageW(cat, LB_SETCURSEL, static_cast<WPARAM>(start), 0);
         show_page(static_cast<std::size_t>(start));
+        update_enabled();
         loading_ = false;
         return cat;
     }
@@ -341,9 +348,13 @@ private:
                 const bool v = checked(id);
                 const bool was_dark = m_.dark_mode;
                 set_field(b.field, v);
+                update_enabled();
                 if (b.field == &M::dark_mode && was_dark != m_.dark_mode) {
                     set_dark_flag(m_.dark_mode);
                     apply_theme();
+                    // make DWM repaint the caption in the new colour
+                    ::SendMessageW(hwnd_, WM_NCACTIVATE, FALSE, 0);
+                    ::SendMessageW(hwnd_, WM_NCACTIVATE, TRUE, 0);
                 }
                 return true;
             }
