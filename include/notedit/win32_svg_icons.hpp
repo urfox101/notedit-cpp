@@ -96,7 +96,7 @@ class UniqueIcon {
     HICON handle_{nullptr};
 };
 
-/// Registry and GDI+ high-DPI renderer for NotEdit's 28 embedded or overridden SVG icons.
+/// Registry and GDI+ high-DPI renderer for NotEdit's 42 embedded or overridden SVG icons.
 class SvgIconRegistry final {
   public:
     SvgIconRegistry() noexcept;
@@ -108,11 +108,11 @@ class SvgIconRegistry final {
     SvgIconRegistry(SvgIconRegistry&& other) noexcept;
     SvgIconRegistry& operator=(SvgIconRegistry&& other) noexcept;
 
-    /// Reloads all 28 SVGs from embedded Win32 RT_RCDATA resources in `module` (null = current exe).
-    /// Returns true if all 28 icons were found and parsed cleanly.
+    /// Reloads all 42 SVGs from embedded Win32 RT_RCDATA resources in `module` (null = current exe).
+    /// Returns true if all 42 icons were found and parsed cleanly.
     bool load_from_resources(HMODULE module = nullptr);
 
-    /// Overrides all 28 icons from an in-memory/disk IconPack. Clears cached bitmaps/icons.
+    /// Overrides all 42 icons from an in-memory/disk IconPack. Clears cached bitmaps/icons.
     bool load_override_pack(const icons::IconPack& pack);
 
     /// Returns the parsed SvgDocument for `id`, or nullptr if not loaded.

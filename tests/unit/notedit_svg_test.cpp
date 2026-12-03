@@ -246,8 +246,8 @@ TEST(SvgParserTest, RejectsInvalidSvgInputs) {
 
 TEST(IconPackTest, CatalogMatchesResourceIdsAndValidatesRules) {
     const auto& cat = icon_catalog();
-    EXPECT_EQ(cat.size(), 28U);
-    EXPECT_EQ(kIconCount, 28U);
+    EXPECT_EQ(cat.size(), 42U);
+    EXPECT_EQ(kIconCount, 42U);
 
     std::set<std::string_view> keys;
     std::set<std::string_view> filenames;
@@ -265,6 +265,7 @@ TEST(IconPackTest, CatalogMatchesResourceIdsAndValidatesRules) {
     }
     EXPECT_EQ(icon_spec(IconId::App).resource_id, IDR_SVG_APP);
     EXPECT_EQ(icon_spec(IconId::ZoomOut).resource_id, IDR_SVG_ZOOM_OUT);
+    EXPECT_EQ(icon_spec(IconId::MacroSave).resource_id, IDR_SVG_MACRO_SAVE);
     EXPECT_FALSE(find_icon_by_key("does_not_exist").has_value());
 
     const std::string valid_svg =
