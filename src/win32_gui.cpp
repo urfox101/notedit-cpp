@@ -2642,12 +2642,29 @@ class MainWindow {
         RECT rc{};
         ::GetClientRect(hwnd_, &rc);
         const int w = rc.right;
-        // Notepad++ layout: type | length/lines | Ln/Col/Pos | EOL | encoding | INS
-        const int p5 = dpi_scale(40);
-        const int p4 = dpi_scale(110);
-        const int p3 = dpi_scale(115);
-        const int p2 = dpi_scale(290);
-        const int p1 = dpi_scale(200);
+        // Notepad++ layout: type | length/lines | Ln/Col/Pos | EOL | encoding | INS.
+        // Fixed fields fit their longest realistic text in the status-bar font.
+        HDC dc = ::GetDC(status_hwnd_);
+        auto font = reinterpret_cast<HFONT>(::SendMessageW(status_hwnd_, WM_GETFONT, 0, 0));
+        HGDIOBJ old_font =
+            ::SelectObject(dc, font != nullptr ? font : ::GetStockObject(DEFAULT_GUI_FONT));
+        const int pad = dpi_scale(10);
+        auto fit = [&](std::initializer_list<const wchar_t*> samples) {
+            int best = 0;
+            for (const wchar_t* s : samples) {
+                SIZE sz{};
+                ::GetTextExtentPoint32W(dc, s, static_cast<int>(std::wcslen(s)), &sz);
+                best = std::max(best, static_cast<int>(sz.cx));
+            }
+            return best + pad;
+        };
+        const int p5 = fit({L"OVR", L"INS"}) + ::GetSystemMetrics(SM_CXVSCROLL);  // + size grip
+        const int p4 = fit({L"Windows-1252", L"UTF-8-BOM", L"UTF-16 LE"});
+        const int p3 = fit({L"Windows (CR LF)", L"Macintosh (CR)"});
+        const int p2 = fit({L"Ln : 99,999    Col : 999    Pos : 9,999,999"});
+        const int p1 = fit({L"length : 9,999,999    lines : 99,999"});
+        ::SelectObject(dc, old_font);
+        ::ReleaseDC(status_hwnd_, dc);
         // Fixed-width fields are anchored to the right; the type field takes what is left.
         int parts[6]{};
         parts[5] = -1;
@@ -2656,14 +2673,11 @@ class MainWindow {
         parts[2] = parts[3] - p3;
         parts[1] = parts[2] - p2;
         parts[0] = parts[1] - p1;
-        const int min0 = dpi_scale(70);
-        if (parts[0] < min0) {
-            const int shift = min0 - parts[0];
-            for (int i = 0; i < 5; ++i) {
-                parts[i] += shift;
-            }
-        }
+        // Narrow windows: the type field shrinks first (down to nothing).
+        parts[0] = std::max(parts[0], 0);
+
         ::SendMessageW(status_hwnd_, SB_SETPARTS, 6, reinterpret_cast<LPARAM>(parts));
+        status_texts_.fill(std::wstring{});  // parts may have been created or reset: resend
     }
 
     static std::wstring document_type_description(std::string_view lang) {
