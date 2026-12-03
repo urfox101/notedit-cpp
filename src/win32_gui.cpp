@@ -3798,7 +3798,7 @@ class MainWindow {
         FifAsyncResult res;
         res.needle = arg->params.needle;
         try {
-            const auto q = search::compile(arg->params.needle, arg->params.options);
+            const auto q = search::compile(arg->params.needle, arg->params.options);  // on-disk text: CRLF kept
             if (arg->params.do_replace) {
                 res.is_replace = true;
                 res.report = search::replace_in_files(
@@ -4305,7 +4305,7 @@ class MainWindow {
 
     std::size_t replace_all_open_documents(const std::string& needle, const std::string& rep,
                                            const search::SearchOptions& opts) {
-        const auto q = search::compile(needle, opts);
+        const auto q = compile_buffer_query(needle, opts);
         const std::string rep_x = effective_replacement(rep, opts);
         std::size_t total = 0;
         for (auto& t : tabs_) {
@@ -4362,7 +4362,7 @@ class MainWindow {
                 auto& tab = active_tab();
                 const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
                 if (r.in_selection && !s.is_empty() && !tab.hex_mode) {
-                    const auto q = search::compile(needle, opts);
+                    const auto q = compile_buffer_query(needle, opts);
                     const std::string& text = tab.buffer.text();
                     n = search::count_matches_in_range(q, text, utf8::char_to_byte(text, s.start()),
                                                        utf8::char_to_byte(text, s.end()));
@@ -4395,7 +4395,7 @@ class MainWindow {
                     n = replace_in_selection(needle, to_utf8(r.replace_with), opts);
                 } else {
                     auto& tab = active_tab();
-                    const auto q = search::compile(needle, opts);
+                    const auto q = compile_buffer_query(needle, opts);
                     const auto res = search::replace_all_counted(
                         q, tab.buffer.text(), effective_replacement(to_utf8(r.replace_with), opts),
                         opts.use_regex);
@@ -4435,7 +4435,7 @@ class MainWindow {
                 }
                 FifParams p;
                 p.needle = needle;
-                p.replacement = effective_replacement(to_utf8(r.replace_with), opts);
+                p.replacement = effective_replacement(to_utf8(r.replace_with), opts, false);
                 p.root = root;
                 p.glob_filter = to_utf8(r.filters);
                 p.use_regex = opts.use_regex;
@@ -6292,7 +6292,7 @@ class MainWindow {
                 .whole_word = false,
                 .use_regex = false,
             };
-            const auto q = search::compile(to_utf8(w), opts);
+            const auto q = compile_buffer_query(to_utf8(w), opts);
             const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
             const std::size_t b0 = utf8::char_to_byte(tab.buffer.text(), sel.start());
             const std::size_t b1 = utf8::char_to_byte(tab.buffer.text(), sel.end());
@@ -7571,7 +7571,7 @@ class MainWindow {
         if (tabs_.empty() || active_tab().hex_mode || pattern.empty()) {
             return 0;
         }
-        const auto q = search::compile(pattern, opts);
+        const auto q = compile_buffer_query(pattern, opts);
         return search::count_matches(q, active_tab().buffer.text());
     }
 
@@ -7582,7 +7582,7 @@ class MainWindow {
             return 0;
         }
         auto& tab = active_tab();
-        const auto q = search::compile(pattern, opts);
+        const auto q = compile_buffer_query(pattern, opts);
         const std::string& text = tab.buffer.text();
         const auto hits = search::find_all(q, text);
         auto& st = refresh_fold_cache(tab);
@@ -7615,7 +7615,7 @@ class MainWindow {
         if (s.is_empty()) {
             return 0;
         }
-        const auto q = search::compile(pattern, opts);
+        const auto q = compile_buffer_query(pattern, opts);
         const std::string& text = tab.buffer.text();
         const std::size_t b0 = utf8::char_to_byte(text, s.start());
         const std::size_t b1 = utf8::char_to_byte(text, s.end());
@@ -7640,7 +7640,7 @@ class MainWindow {
         if (pattern.empty() || tabs_.empty()) {
             return 0;
         }
-        const auto q = search::compile(pattern, opts);
+        const auto q = compile_buffer_query(pattern, opts);
         std::vector<std::size_t> docs;
         if (all_open) {
             for (std::size_t i = 0; i < tabs_.size(); ++i) {
@@ -9034,9 +9034,34 @@ class MainWindow {
         };
     }
 
-    /// Replacement text as typed, with Extended-mode escapes resolved.
-    std::string effective_replacement(const std::string& rep, const search::SearchOptions& o) const {
-        return o.extended ? search::unescape_extended(rep) : rep;
+    /// Replacement text as typed, with Extended-mode escapes resolved. Documents keep LF-only
+    /// text in memory (the file EOL is applied on save), so for in-buffer replacements a typed
+    /// \r\n becomes \n; find-in-files works on the on-disk bytes and keeps it.
+    std::string effective_replacement(const std::string& rep, const search::SearchOptions& o,
+                                      bool in_buffer = true) const {
+        if (!o.extended) {
+            return rep;
+        }
+        std::string out = search::unescape_extended(rep);
+        if (in_buffer) {
+            for (std::size_t p = out.find("\r\n"); p != std::string::npos; p = out.find("\r\n", p)) {
+                out.erase(p, 1);
+            }
+        }
+        return out;
+    }
+
+    /// Query for the in-memory (LF-only) document text: a typed \r\n in Extended or regex mode
+    /// means one line break, as in Notepad++ on a CRLF document.
+    static search::CompiledQuery compile_buffer_query(std::string needle,
+                                                      const search::SearchOptions& o) {
+        if (o.extended || o.use_regex) {
+            for (std::size_t p = needle.find("\\r\\n"); p != std::string::npos;
+                 p = needle.find("\\r\\n", p)) {
+                needle.erase(p, 2);
+            }
+        }
+        return search::compile(needle, o);
     }
 
     void run_find_next(bool forward) {
@@ -9046,7 +9071,7 @@ class MainWindow {
         }
         auto& tab = active_tab();
         try {
-            const auto q = search::compile(needle, current_search_options());
+            const auto q = compile_buffer_query(needle, current_search_options());
             const Sel sel = tab.buffer.selections()[tab.buffer.primary_selection()];
             const std::size_t b0 = utf8::char_to_byte(tab.buffer.text(), sel.start());
             const std::size_t b1 = utf8::char_to_byte(tab.buffer.text(), sel.end());
@@ -9086,7 +9111,7 @@ class MainWindow {
         }
         try {
             const auto opts = current_search_options();
-            const auto q = search::compile(needle, opts);
+            const auto q = compile_buffer_query(needle, opts);
             const std::string rep_x = effective_replacement(rep, opts);
             if (replace_all_flag) {
                 const auto res = search::replace_all_counted(q, tab.buffer.text(), rep_x,
