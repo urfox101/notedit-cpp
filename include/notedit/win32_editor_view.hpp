@@ -21,6 +21,7 @@
 #include <vector>
 
 #include "notedit/buffer.hpp"
+#include "notedit/folding.hpp"
 #include "notedit/highlight.hpp"
 
 namespace notedit::editor {
@@ -58,8 +59,8 @@ struct EditorViewOptions {
 /// Chrome colours of one editor theme. Token colours are in `palette`.
 struct EditorChromeColors {
     highlight::Palette palette{};
-    bool bold_keywords{false};
-    bool bold_operators{false};
+    /// Font-weight rules passed to highlight::style_for (bold keywords, italic emphasis...).
+    highlight::ThemeId token_theme{highlight::ThemeId::Standard};
     bool is_dark{false};
     COLORREF caret{};
     COLORREF current_line{};
@@ -108,10 +109,6 @@ const EditorTheme& theme_at(int index) noexcept;
 /// Resolves the theme actually used: dark_mode switches to the dark variant of the family.
 const EditorChromeColors& resolve_theme(int index, bool dark_mode) noexcept;
 
-/// Token colours used by the two Notepad++ themes (until highlight::notepadpp_default_palette()).
-highlight::Palette notepadpp_light_tokens() noexcept;
-highlight::Palette notepadpp_dark_tokens() noexcept;
-
 /// Fold/hidden-line/mark cache key: changes whenever the document text changes.
 struct DocKey {
     std::size_t bytes{static_cast<std::size_t>(-1)};
@@ -127,6 +124,7 @@ struct EditorDocState {
     std::set<std::size_t> collapsed{};  ///< header lines of collapsed folds
     std::vector<std::pair<std::size_t, std::size_t>> hidden_ranges{};  ///< hide-lines, inclusive
     std::vector<std::pair<std::size_t, std::size_t>> fold_ranges{};    ///< header -> last line
+    std::vector<std::size_t> fold_levels{};   ///< nesting level of fold_ranges[i] (0 = outermost)
     std::vector<std::uint16_t> fold_depth{};  ///< ranges covering line (start < line <= end)
     std::vector<std::uint8_t> fold_flags{};   ///< bit0 header, bit1 range end
     std::vector<std::uint8_t> hidden{};       ///< 1 = line not displayed
@@ -157,6 +155,12 @@ struct EditorDocState {
     std::string snapshot{};
     bool snap_valid{false};
     std::size_t text_version{0};
+    std::string built_lang{};  ///< language the lexer/fold caches were built for
+    // stateful lexing: lex_states[l] = lexer state at the start of line l
+    std::vector<highlight::LineState> lex_states{};
+    std::size_t lex_valid{1};     ///< states [0, lex_valid) are exact
+    std::size_t lex_hint_end{1};  ///< states [lex_valid, lex_hint_end) are pre-edit hints
+    std::size_t lex_conv_min{0};  ///< hints are only trusted at lines >= this
     // auto-close type-over: position of an auto-inserted closing char
     std::size_t typeover_pos{static_cast<std::size_t>(-1)};
 };

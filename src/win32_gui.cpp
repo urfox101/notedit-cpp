@@ -7307,7 +7307,7 @@ class MainWindow {
     // ---- folding / hidden lines cache ------------------------------------------------
     using FoldRangeProvider = std::function<std::vector<std::pair<std::size_t, std::size_t>>(
         const TextBuffer&, std::string_view language)>;
-    /// Swap the fold-range source (default: TextBuffer::detect_fold_ranges()).
+    /// Swap the fold-range source (default: folding::compute_fold_ranges per language).
     void set_fold_range_provider(FoldRangeProvider provider) {
         fold_provider_ = std::move(provider);
         for (auto& t : tabs_) {
@@ -7316,10 +7316,23 @@ class MainWindow {
         invalidate_canvases();
     }
 
+    /// Fold ranges (header -> last hidden line) and their nesting levels.
+    /// `levels` is left empty for a custom provider (levels then come from nesting depth).
     std::vector<std::pair<std::size_t, std::size_t>> compute_fold_ranges(
-        const DocumentTab& tab) const {
-        auto r = fold_provider_ ? fold_provider_(tab.buffer, tab.language)
-                                : tab.buffer.detect_fold_ranges();
+        const DocumentTab& tab, std::vector<std::size_t>& levels) const {
+        levels.clear();
+        if (!fold_provider_) {
+            const auto fr = folding::compute_fold_ranges(tab.language, tab.buffer.text());
+            std::vector<std::pair<std::size_t, std::size_t>> out;
+            out.reserve(fr.size());
+            levels.reserve(fr.size());
+            for (const auto& f : fr) {  // already sorted, one range per start line
+                out.emplace_back(f.start_line, f.end_line);
+                levels.push_back(f.level);
+            }
+            return out;
+        }
+        auto r = fold_provider_(tab.buffer, tab.language);
         std::erase_if(r, [](const auto& p) { return p.second <= p.first; });
         std::sort(r.begin(), r.end(), [](const auto& a, const auto& b) {
             return a.first != b.first ? a.first < b.first : a.second > b.second;
@@ -7373,6 +7386,14 @@ class MainWindow {
         // DocumentTab objects live in the non-const tabs_ vector; paint only holds a const view.
         auto& tab = const_cast<DocumentTab&>(ctab);
         auto& st = *tab.ed;
+        if (st.built_lang != tab.language) {
+            // language changed (Language menu, Save As...): drop lexer and fold caches
+            st.built_lang = tab.language;
+            st.lex_states.clear();
+            st.lex_valid = st.lex_hint_end = 1;
+            st.lex_conv_min = 0;
+            ++st.text_version;
+        }
         const std::string& cur = tab.buffer.text();
         if (!st.snap_valid) {
             st.snapshot = cur;
@@ -7523,6 +7544,32 @@ class MainWindow {
         st.hidden_ranges = std::move(nh);
         st.rect_active = false;
         // (typeover_pos is maintained by handle_char)
+        {
+            // Lexer cache: states up to line a stay exact; states after the edit are kept as
+            // shifted hints so re-lexing stops as soon as it converges with them.
+            auto& ls = st.lex_states;
+            const std::size_t at = std::min(a + 1, ls.size());
+            if (delta > 0) {
+                ls.insert(ls.begin() + static_cast<std::ptrdiff_t>(at),
+                          static_cast<std::size_t>(delta), highlight::LineState{});
+            } else if (delta < 0) {
+                const std::size_t n = std::min(static_cast<std::size_t>(-delta), ls.size() - at);
+                ls.erase(ls.begin() + static_cast<std::ptrdiff_t>(at),
+                         ls.begin() + static_cast<std::ptrdiff_t>(at + n));
+            }
+            const std::size_t known = std::max(st.lex_valid, st.lex_hint_end);
+            const std::size_t first_clean = a + new_nl + 1;  // first line fully after the edit
+            st.lex_hint_end = known > a + old_nl + 1
+                                  ? static_cast<std::size_t>(static_cast<std::ptrdiff_t>(known) + delta)
+                                  : std::min(known, a + 1);
+            const std::size_t old_conv = st.lex_conv_min > a + old_nl
+                                             ? static_cast<std::size_t>(
+                                                   static_cast<std::ptrdiff_t>(st.lex_conv_min) + delta)
+                                             : 0;
+            st.lex_conv_min = std::max(old_conv, first_clean);
+            st.lex_valid = std::max<std::size_t>(1, std::min(st.lex_valid, a + 1));
+            st.lex_hint_end = std::max(st.lex_hint_end, st.lex_valid);
+        }
         st.snapshot.replace(p, old_end - p, cur, p, new_end - p);
         ++st.text_version;
         ++st.fold_version;
@@ -7534,8 +7581,9 @@ class MainWindow {
         const editor::DocKey key{tab.buffer.byte_length(), tab.buffer.line_count(),
                                  st.text_version};
         if (!(key == st.fold_key)) {
+            st.fold_levels.clear();
             st.fold_ranges = view_opts_.show_fold_margin || !st.collapsed.empty()
-                                 ? compute_fold_ranges(tab)
+                                 ? compute_fold_ranges(tab, st.fold_levels)
                                  : std::vector<std::pair<std::size_t, std::size_t>>{};
             for (auto it = st.collapsed.begin(); it != st.collapsed.end();) {
                 it = (find_fold_range(st, *it) == nullptr) ? st.collapsed.erase(it) : std::next(it);
@@ -7560,6 +7608,12 @@ class MainWindow {
             for (std::size_t l = 0; l < key.lines; ++l) {
                 run += diff[l];
                 st.fold_depth[l] = static_cast<std::uint16_t>(std::clamp(run, 0, 65535));
+            }
+            if (st.fold_levels.size() != st.fold_ranges.size()) {  // custom provider
+                st.fold_levels.clear();
+                for (const auto& fr : st.fold_ranges) {
+                    st.fold_levels.push_back(fr.first < key.lines ? st.fold_depth[fr.first] : 0);
+                }
             }
             st.fold_key = key;
             ++st.fold_version;
@@ -7587,6 +7641,169 @@ class MainWindow {
             st.fold_version_built = st.fold_version;
         }
         return st;
+    }
+
+    static constexpr std::size_t kLexChunkLines = 40000;
+    static constexpr UINT_PTR kTimerLex = 0x4E4C;
+
+    /// Lexer state at the start of `line`. Lexes forward lazily from the last exact state
+    /// and stops early once the result converges with the pre-edit states. `budget`
+    /// (lines; null = unlimited) bounds the work: when it runs out, a provisional default
+    /// state is returned and lex_pending_ asks the canvas to continue on a timer.
+    highlight::LineState lex_state_at(const DocumentTab& tab, std::size_t line,
+                                      std::size_t* budget = nullptr) const {
+        // Callers sync first (refresh_fold_cache/sync_line_state); paint does once per frame.
+        auto& st = *tab.ed;
+        if (st.built_lang != tab.language) {
+            sync_line_state(tab);
+        }
+        const std::size_t n = tab.buffer.line_count();
+        if (line == 0 || n <= 1) {
+            return {};
+        }
+        line = std::min(line, n - 1);
+        if (st.lex_states.size() < n) {
+            st.lex_states.resize(n);
+        }
+        st.lex_hint_end = std::min(st.lex_hint_end, n);
+        st.lex_valid = std::min(st.lex_valid, n);
+        while (st.lex_valid <= line) {
+            if (budget != nullptr) {
+                if (*budget == 0) {
+                    lex_pending_ = true;
+                    return {};
+                }
+                --*budget;
+            }
+            const std::size_t i = st.lex_valid - 1;
+            highlight::LineState out{};
+            (void)highlight::tokenize_line(tab.language, tab.buffer.line_text(i),
+                                           st.lex_states[i], &out);
+            const std::size_t j = i + 1;
+            if (j >= st.lex_conv_min && j < st.lex_hint_end && st.lex_states[j] == out) {
+                st.lex_valid = st.lex_hint_end;  // converged: the rest is unchanged
+            } else {
+                st.lex_states[j] = out;
+                st.lex_valid = j + 1;
+            }
+            st.lex_hint_end = std::max(st.lex_hint_end, st.lex_valid);
+        }
+        return st.lex_states[line];
+    }
+
+    /// Italic variant of the editor font (regular or bold), derived lazily from the current
+    /// editor fonts and recreated when rebuild_fonts() replaces them.
+    HFONT italic_font(bool bold) const {
+        const HFONT base = bold ? editor_font_bold_ : editor_font_;
+        auto& slot = italic_fonts_[bold ? 1 : 0];
+        if (slot.font == nullptr || slot.base != base || slot.char_w != char_w_) {
+            if (slot.font != nullptr) {
+                ::DeleteObject(slot.font);
+            }
+            LOGFONTW lf{};
+            ::GetObjectW(base, sizeof(lf), &lf);
+            lf.lfItalic = TRUE;
+            slot = ItalicFontSlot{base, char_w_, ::CreateFontIndirectW(&lf)};
+        }
+        return slot.font != nullptr ? slot.font : base;
+    }
+
+    /// Tokens of `line` with the cross-line lexer state applied.
+    std::vector<highlight::Token> line_tokens(const DocumentTab& tab, std::size_t line,
+                                              std::string_view text,
+                                              std::size_t* budget = nullptr) const {
+        return highlight::tokenize_line(tab.language, text, lex_state_at(tab, line, budget),
+                                        nullptr);
+    }
+
+    /// Bracket match that skips brackets inside comments, strings and regex literals
+    /// (using the per-line tokens). Falls back to the plain buffer scan for "plain".
+    std::optional<std::size_t> find_code_bracket(const DocumentTab& tab, std::size_t pos,
+                                                 bool* masked_out = nullptr) const {
+        static constexpr std::u32string_view kOpen = U"([{";
+        static constexpr std::u32string_view kClose = U")]}";
+        const char32_t c = char_at(tab, pos);
+        const auto oi = kOpen.find(c);
+        const auto ci = kClose.find(c);
+        if (oi == std::u32string_view::npos && ci == std::u32string_view::npos) {
+            return std::nullopt;
+        }
+        if (tab.language == "plain" || highlight::find_language(tab.language) == nullptr) {
+            return tab.buffer.find_matching_bracket(pos);
+        }
+        const bool fwd = oi != std::u32string_view::npos;
+        const char32_t open = fwd ? c : kOpen[ci];
+        const char32_t close = fwd ? kClose[oi] : c;
+        struct Item {
+            std::size_t ch;
+            char32_t c;
+        };
+        auto code_brackets = [&](std::size_t line) {
+            const std::string_view text = tab.buffer.line_text(line);
+            const auto toks = line_tokens(tab, line, text);
+            std::vector<Item> v;
+            std::size_t b = 0;
+            std::size_t ch = tab.buffer.line_to_char(line);
+            std::size_t ti = 0;
+            while (b < text.size()) {
+                const std::size_t b0 = b;
+                const char32_t cp = utf8::next_codepoint(text, b);
+                if (cp == open || cp == close) {
+                    while (ti < toks.size() && toks[ti].start + toks[ti].length <= b0) {
+                        ++ti;
+                    }
+                    const bool masked =
+                        ti < toks.size() && toks[ti].start <= b0 &&
+                        (toks[ti].kind == highlight::TokenKind::Comment ||
+                         toks[ti].kind == highlight::TokenKind::String ||
+                         toks[ti].kind == highlight::TokenKind::Regex);
+                    if (!masked) {
+                        v.push_back(Item{ch, cp});
+                    }
+                }
+                ++ch;
+            }
+            return v;
+        };
+        const std::size_t n = tab.buffer.line_count();
+        const std::size_t l0 = tab.buffer.char_to_line(pos);
+        constexpr std::size_t kMaxLines = 3000;  // bounds the cost per paint
+        int depth = 0;
+        for (std::size_t k = 0; k < kMaxLines; ++k) {
+            if (fwd ? (l0 + k >= n) : (k > l0)) {
+                break;
+            }
+            const auto v = code_brackets(fwd ? l0 + k : l0 - k);
+            if (k == 0 && std::none_of(v.begin(), v.end(),
+                                       [&](const Item& it) { return it.ch == pos; })) {
+                if (masked_out != nullptr) {
+                    *masked_out = true;
+                }
+                return std::nullopt;  // the bracket itself is in a comment/string
+            }
+            if (fwd) {
+                for (const Item& it : v) {
+                    if (it.ch < pos) {
+                        continue;
+                    }
+                    depth += it.c == open ? 1 : -1;
+                    if (depth == 0) {
+                        return it.ch;
+                    }
+                }
+            } else {
+                for (auto it = v.rbegin(); it != v.rend(); ++it) {
+                    if (it->ch > pos) {
+                        continue;
+                    }
+                    depth += it->c == close ? 1 : -1;
+                    if (depth == 0) {
+                        return it->ch;
+                    }
+                }
+            }
+        }
+        return std::nullopt;
     }
 
     /// Visible rows (wrap and/or hidden lines). nullptr = identity (row i == line i).
@@ -7793,9 +8010,10 @@ class MainWindow {
         }
         auto& tab = active_tab();
         auto& st = refresh_fold_cache(tab);
-        for (const auto& r : st.fold_ranges) {
-            const int lvl = (r.first < st.fold_depth.size() ? st.fold_depth[r.first] : 0) + 1;
-            if (lvl == level) {
+        for (std::size_t i = 0; i < st.fold_ranges.size(); ++i) {
+            const auto& r = st.fold_ranges[i];
+            const std::size_t lvl0 = i < st.fold_levels.size() ? st.fold_levels[i] : 0;
+            if (lvl0 + 1 == static_cast<std::size_t>(level)) {
                 if (collapse) {
                     st.collapsed.insert(r.first);
                 } else {
@@ -8716,11 +8934,11 @@ class MainWindow {
 
     void draw_grid_segment(HDC hdc, int origin_x, int row_y, std::string_view seg,
                            std::size_t& cell_col, std::size_t left_col, int max_x,
-                           highlight::Rgb color, bool bold = false) const {
+                           highlight::Rgb color, bool bold = false, bool italic = false) const {
         if (seg.empty()) {
             return;
         }
-        const HFONT latin_font = bold ? editor_font_bold_ : editor_font_;
+        const HFONT latin_font = italic ? italic_font(bold) : (bold ? editor_font_bold_ : editor_font_);
         const std::size_t tab_w = std::max<std::size_t>(1, settings_.tab_width);
         const int y_latin =
             row_y + std::max(0, (line_h_ - static_cast<int>(tm_latin_.tmHeight)) / 2);
@@ -8834,6 +9052,7 @@ class MainWindow {
         std::size_t b1{0};
         highlight::Rgb col{};
         bool bold{false};
+        bool italic{false};
     };
 
     static void dotted_vline(HDC dc, int x, int y0, int y1, COLORREF c) {
@@ -8913,6 +9132,11 @@ class MainWindow {
         } else {
             paint_text_rows(canvas, mem_dc, tab, pane, is_focused_pane, th, opt, ml, text_origin_x,
                             w, h);
+            if (lex_pending_) {
+                // painted with a provisional lexer state: continue lexing in the next chunk
+                lex_pending_ = false;
+                ::SetTimer(canvas, kTimerLex, 1, nullptr);
+            }
         }
 
         ::BitBlt(hdc, 0, 0, w, h, mem_dc, 0, 0, SRCCOPY);
@@ -8932,6 +9156,7 @@ class MainWindow {
         const std::size_t tab_w = std::max<std::size_t>(1, settings_.tab_width);
         auto& st = refresh_fold_cache(tab);
         refresh_marks(tab);
+        std::size_t lex_budget = kLexChunkLines;  // lines lexed ahead per paint
         const auto* rows = view_rows(canvas, tab);
         const std::size_t total_rows = total_view_rows(rows, tab);
         const std::size_t line_count = tab.buffer.line_count();
@@ -8950,18 +9175,21 @@ class MainWindow {
         std::optional<std::pair<std::size_t, std::size_t>> bracket_pair;
         std::optional<std::size_t> bad_brace;
         if (opt.brace_highlight && sels.size() == 1) {
-            if (const auto m = tab.buffer.find_matching_bracket(primary_sel.head); m.has_value()) {
+            bool masked0 = false;
+            bool masked1 = false;
+            if (const auto m = find_code_bracket(tab, primary_sel.head, &masked0); m.has_value()) {
                 bracket_pair = {primary_sel.head, *m};
             } else if (primary_sel.head > 0) {
-                if (const auto m2 = tab.buffer.find_matching_bracket(primary_sel.head - 1);
+                if (const auto m2 = find_code_bracket(tab, primary_sel.head - 1, &masked1);
                     m2.has_value()) {
                     bracket_pair = {primary_sel.head - 1, *m2};
                 }
             }
             if (!bracket_pair) {
-                if (is_brace(char_at(tab, primary_sel.head))) {
+                if (!masked0 && is_brace(char_at(tab, primary_sel.head))) {
                     bad_brace = primary_sel.head;
-                } else if (primary_sel.head > 0 && is_brace(char_at(tab, primary_sel.head - 1))) {
+                } else if (primary_sel.head > 0 && !masked1 &&
+                           is_brace(char_at(tab, primary_sel.head - 1))) {
                     bad_brace = primary_sel.head - 1;
                 }
             }
@@ -9266,7 +9494,7 @@ class MainWindow {
             // text: token spans with brace overrides
             std::vector<PaintSpan> spans;
             {
-                const auto toks = highlight::tokenize_line(tab.language, full_line);
+                const auto toks = line_tokens(tab, vr.line, full_line, &lex_budget);
                 std::size_t cursor = seg_b0;
                 for (const auto& tok : toks) {
                     const std::size_t t0 = std::max(tok.start, seg_b0);
@@ -9275,41 +9503,14 @@ class MainWindow {
                         continue;
                     }
                     if (t0 > cursor) {
-                        spans.push_back(PaintSpan{cursor, t0, pal.plain, false});
+                        spans.push_back(PaintSpan{cursor, t0, pal.plain, false, false});
                     }
-                    PaintSpan sp{t0, t1, pal.plain, false};
-                    switch (tok.kind) {
-                    case highlight::TokenKind::Keyword:
-                        sp.col = pal.keyword;
-                        sp.bold = th.bold_keywords;
-                        break;
-                    case highlight::TokenKind::Type:
-                        sp.col = pal.type;
-                        break;
-                    case highlight::TokenKind::String:
-                        sp.col = pal.string_lit;
-                        break;
-                    case highlight::TokenKind::Comment:
-                        sp.col = pal.comment;
-                        break;
-                    case highlight::TokenKind::Number:
-                        sp.col = pal.number;
-                        break;
-                    case highlight::TokenKind::Preprocessor:
-                        sp.col = pal.preprocessor;
-                        break;
-                    case highlight::TokenKind::Operator:
-                        sp.col = th.bold_operators ? pal.op : pal.plain;
-                        sp.bold = th.bold_operators;
-                        break;
-                    default:
-                        break;
-                    }
-                    spans.push_back(sp);
+                    const auto ts = highlight::style_for(pal, tok.kind, th.token_theme);
+                    spans.push_back(PaintSpan{t0, t1, ts.color, ts.bold, ts.italic});
                     cursor = t1;
                 }
                 if (cursor < seg_b1) {
-                    spans.push_back(PaintSpan{cursor, seg_b1, pal.plain, false});
+                    spans.push_back(PaintSpan{cursor, seg_b1, pal.plain, false, false});
                 }
                 auto override_char = [&](std::size_t pos, COLORREF c) {
                     if (pos < vr.char_start || pos >= vr.char_end) {
@@ -9324,11 +9525,11 @@ class MainWindow {
                         }
                         std::vector<PaintSpan> parts;
                         if (b > sp.b0) {
-                            parts.push_back(PaintSpan{sp.b0, b, sp.col, sp.bold});
+                            parts.push_back(PaintSpan{sp.b0, b, sp.col, sp.bold, sp.italic});
                         }
-                        parts.push_back(PaintSpan{b, b + 1, rgbc, true});
+                        parts.push_back(PaintSpan{b, b + 1, rgbc, true, false});
                         if (b + 1 < sp.b1) {
-                            parts.push_back(PaintSpan{b + 1, sp.b1, sp.col, sp.bold});
+                            parts.push_back(PaintSpan{b + 1, sp.b1, sp.col, sp.bold, sp.italic});
                         }
                         spans.erase(spans.begin() + static_cast<std::ptrdiff_t>(i));
                         spans.insert(spans.begin() + static_cast<std::ptrdiff_t>(i), parts.begin(),
@@ -9347,7 +9548,7 @@ class MainWindow {
             std::size_t cell_col = 0;
             for (const auto& sp : spans) {
                 draw_grid_segment(mem_dc, text_origin_x, y, full_line.substr(sp.b0, sp.b1 - sp.b0),
-                                  cell_col, tab.left_col, w, sp.col, sp.bold);
+                                  cell_col, tab.left_col, w, sp.col, sp.bold, sp.italic);
             }
             const std::size_t end_col = cell_col;
 
@@ -10370,6 +10571,11 @@ class MainWindow {
                     self->auto_scroll_tick(hwnd);
                     return 0;
                 }
+                if (wp == kTimerLex) {
+                    ::KillTimer(hwnd, kTimerLex);
+                    ::InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
                 break;
             case WM_LBUTTONDBLCLK: {
                 self->active_pane_ = pane;
@@ -10507,6 +10713,13 @@ class MainWindow {
     std::array<std::size_t, 2> last_notified_top_{};
     std::array<std::size_t, 2> last_notified_left_{};
     bool autoscroll_timer_on_{false};
+    struct ItalicFontSlot {
+        HFONT base{nullptr};
+        int char_w{0};
+        HFONT font{nullptr};
+    };
+    mutable std::array<ItalicFontSlot, 2> italic_fonts_{};
+    mutable bool lex_pending_{false};
     bool dnd_pending_{false};
     bool dnd_active_{false};
     std::size_t dnd_click_pos_{0};
