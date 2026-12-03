@@ -3426,6 +3426,7 @@ class MainWindow {
         }
         ::ShowWindow(tab_hwnd_, tab_h > 0 ? SW_SHOW : SW_HIDE);
         ::MoveWindow(tab_hwnd_, 0, toolbar_h, rc.right, tab_h, TRUE);
+        ensure_active_tab_visible();
         if (inc_h > 0) {
             layout_incremental_bar(0, content_top + total_h, rc.right);
         }
@@ -5129,8 +5130,11 @@ class MainWindow {
         for (auto& w : widths) {
             total += w;
         }
-        if (total > full_avail && !widths.empty()) {
-            const int each = std::max(min_w, full_avail / static_cast<int>(widths.size()));
+        // Shrink tabs to share the bar only while they stay readable; past that keep natural
+        // widths and scroll (Notepad++ behaviour).
+        if (total > full_avail && !widths.empty() &&
+            full_avail / static_cast<int>(widths.size()) >= min_w) {
+            const int each = full_avail / static_cast<int>(widths.size());
             total = 0;
             for (auto& w : widths) {
                 w = std::min(w, each);
@@ -5144,6 +5148,18 @@ class MainWindow {
         }
         tab_scroll_first_ = std::clamp(tab_scroll_first_, 0,
                                        std::max(0, static_cast<int>(widths.size()) - 1));
+        // Back-fill: never leave empty space at the right while tabs are scrolled off the left.
+        {
+            int tail = 0;
+            for (std::size_t i = static_cast<std::size_t>(tab_scroll_first_); i < widths.size(); ++i) {
+                tail += widths[i];
+            }
+            while (tab_scroll_first_ > 0 &&
+                   tail + widths[static_cast<std::size_t>(tab_scroll_first_ - 1)] <= avail) {
+                --tab_scroll_first_;
+                tail += widths[static_cast<std::size_t>(tab_scroll_first_)];
+            }
+        }
         int x = dpi_scale(2);
         const int top = dpi_scale(3);
         for (std::size_t i = 0; i < widths.size(); ++i) {
@@ -5168,6 +5184,11 @@ class MainWindow {
     void ensure_active_tab_visible() {
         if (tab_hwnd_ == nullptr || tabs_.empty()) {
             return;
+        }
+        RECT client{};
+        ::GetClientRect(tab_hwnd_, &client);
+        if (client.right < dpi_scale(200)) {
+            return;  // not laid out yet
         }
         const int cur = static_cast<int>(active_index());
         const int before = tab_scroll_first_;
