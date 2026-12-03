@@ -40,6 +40,8 @@ struct EditorViewOptions {
     bool smart_highlight{true};       ///< green box on other occurrences of the selected word
     bool brace_highlight{true};       ///< matching brace red bold + active indent guide
     int edge_column{0};               ///< vertical edge line at this column; 0 = off
+    // --- layout ---
+    double line_spacing{1.0};         ///< row height multiplier (1.0 = font height + 2 px)
     // --- caret ---
     int caret_width{1};               ///< insert-caret width in px at 96 DPI (1..3)
     bool overwrite_caret_underline{false};  ///< false = block caret in overwrite mode

@@ -1554,9 +1554,11 @@ class MainWindow {
 
         const int natural_h =
             std::max(static_cast<int>(tm_latin_.tmHeight), static_cast<int>(tm_cjk_.tmHeight));
-        const int spaced_h =
-            static_cast<int>(std::round(static_cast<double>(scaled_px) * settings_.line_spacing));
-        line_h_ = std::max(spaced_h, natural_h + dpi_scale(6));
+        // Notepad++-like tight rows: natural font height + ~2 px, times the editor's
+        // line_spacing multiplier (EditorViewOptions::line_spacing, 1.0 = natural).
+        line_h_ = static_cast<int>(
+            std::round(static_cast<double>(natural_h + dpi_scale(2)) *
+                       std::clamp(view_opts_.line_spacing, 1.0, 3.0)));
     }
 
     int compute_gutter_width(const DocumentTab& tab) const noexcept {
@@ -2694,6 +2696,13 @@ class MainWindow {
         sih.nPage = static_cast<UINT>(page_cols);
         sih.nPos = static_cast<int>(tab.left_col);
         ::SetScrollInfo(canvas, SB_HORZ, &sih, TRUE);
+
+        const std::size_t pane = (canvas == canvas_right_) ? 1 : 0;
+        if (tab.top_line != last_notified_top_[pane] || tab.left_col != last_notified_left_[pane]) {
+            last_notified_top_[pane] = tab.top_line;
+            last_notified_left_[pane] = tab.left_col;
+            on_canvas_scrolled(canvas);
+        }
     }
 
     void update_scrollbars() {
@@ -6347,11 +6356,24 @@ class MainWindow {
         view_opts_.caret_width = std::clamp(view_opts_.caret_width, 1, 3);
         view_opts_.auto_indent = std::clamp(view_opts_.auto_indent, 0, 2);
         view_opts_.edge_column = std::max(0, view_opts_.edge_column);
+        view_opts_.line_spacing = std::clamp(view_opts_.line_spacing, 1.0, 3.0);
+        rebuild_fonts();
         if (!tabs_.empty()) {
             ensure_caret_visible();
         }
         update_scrollbars();
         invalidate_canvases();
+    }
+
+    /// Split-view scroll sync hook: called (re-entrancy guarded) whenever a canvas's
+    /// top_line/left_col changed; every scroll path ends in update_scrollbars_for().
+    void set_scroll_hook(std::function<void(HWND)> hook) { scroll_hook_ = std::move(hook); }
+    void on_canvas_scrolled(HWND canvas) {
+        if (scroll_hook_ && !in_scroll_hook_) {
+            in_scroll_hook_ = true;
+            scroll_hook_(canvas);
+            in_scroll_hook_ = false;
+        }
     }
 
     // ---- margins ---------------------------------------------------------------------
@@ -7307,7 +7329,7 @@ class MainWindow {
 
     /// 上移/下移目前行 (Ctrl+Shift+Up/Down): moves the selected lines as one undo step.
     void move_lines(bool up) {
-        if (tabs_.empty() || active_tab().hex_mode) {
+        if (tabs_.empty() || active_tab().hex_mode || active_tab().read_only) {
             return;
         }
         auto& tab = active_tab();
@@ -7468,7 +7490,7 @@ class MainWindow {
         dnd_active_ = false;
         const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
         const std::size_t drop = dnd_drop_pos_;
-        if (!active || (drop >= s.start() && drop <= s.end())) {
+        if (!active || tab.read_only || (drop >= s.start() && drop <= s.end())) {
             tab.buffer.set_selections({Sel::caret(dnd_click_pos_)});
             sync_tabs_ui();
             return;
@@ -7818,8 +7840,10 @@ class MainWindow {
                 return;
             }
             ::SelectObject(hdc, latin_font);
-            ::TextOutW(hdc, latin_start_x, y_latin, latin_run.c_str(),
-                       static_cast<int>(latin_run.size()));
+            // Explicit advances keep bold/regular runs exactly on the cell grid.
+            std::vector<INT> dx(latin_run.size(), char_w_);
+            ::ExtTextOutW(hdc, latin_start_x, y_latin, 0, nullptr, latin_run.c_str(),
+                          static_cast<UINT>(latin_run.size()), dx.data());
             latin_run.clear();
         };
 
@@ -8614,6 +8638,9 @@ class MainWindow {
 
     void handle_char(wchar_t wch) {
         auto& tab = active_tab();
+        if (tab.read_only) {
+            return;
+        }
         if (tab.hex_mode) {
             handle_hex_char(wch);
             return;
@@ -8781,7 +8808,8 @@ class MainWindow {
                 }
                 break;
             case VK_DELETE:
-                if (!tab.hex_buf->is_mapped() && tab.hex_buf->erase(tab.hex_pos)) {
+                if (!tab.read_only && !tab.hex_buf->is_mapped() &&
+                    tab.hex_buf->erase(tab.hex_pos)) {
                     tab.hex_modified = true;
                 }
                 break;
@@ -8819,7 +8847,7 @@ class MainWindow {
             }
             return;
         case VK_BACK:
-            if (ctrl) {
+            if (ctrl && !tab.read_only) {
                 std::vector<SelEdit> edits;
                 for (const Sel& s : tab.buffer.selections()) {
                     edits.push_back(s.is_empty()
@@ -8832,6 +8860,9 @@ class MainWindow {
             }
             return;
         case VK_DELETE: {
+            if (tab.read_only) {
+                return;
+            }
             if (ctrl) {
                 std::vector<SelEdit> edits;
                 for (const Sel& s : tab.buffer.selections()) {
@@ -9542,6 +9573,10 @@ class MainWindow {
     int wheel_accum_{0};
     int hwheel_accum_{0};
     wchar_t pending_high_surrogate_{0};
+    std::function<void(HWND)> scroll_hook_{};
+    bool in_scroll_hook_{false};
+    std::array<std::size_t, 2> last_notified_top_{};
+    std::array<std::size_t, 2> last_notified_left_{};
     bool dnd_pending_{false};
     bool dnd_active_{false};
     std::size_t dnd_click_pos_{0};
