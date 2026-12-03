@@ -311,13 +311,12 @@ INSTANTIATE_TEST_SUITE_P(
                  "a = 42", "42"}));
 
 TEST(Lexical, Latex) {
-    const auto l = lex("latex", "\begin{document} $x$ text % c
-\section{A} \% 50");
-    EXPECT_TRUE(has(l[0], TokenKind::Keyword, "\begin"));
+    const auto l = lex("latex", "\\begin{document} $x$ text % c\n\\section{A} \\% 50");
+    EXPECT_TRUE(has(l[0], TokenKind::Keyword, "\\begin"));
     EXPECT_TRUE(has(l[0], TokenKind::Type, "document"));
     EXPECT_TRUE(has(l[0], TokenKind::Number, "$x$"));
     EXPECT_TRUE(has(l[0], TokenKind::Comment, "% c"));
-    EXPECT_TRUE(has(l[1], TokenKind::Keyword, "\section"));
+    EXPECT_TRUE(has(l[1], TokenKind::Keyword, "\\section"));
     EXPECT_FALSE(has_kind(l[1], TokenKind::Comment));
 }
 
