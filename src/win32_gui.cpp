@@ -4078,6 +4078,49 @@ class MainWindow {
         tab.buffer.set_selections(std::move(sels), primary);
     }
 
+    /// Ends a mouse drag; completes a pending text drag-and-drop (Ctrl = copy instead of move).
+    void finish_mouse_drag(HWND canvas, bool copy) {
+        ::KillTimer(canvas, kTimerAutoScroll);
+        dragging_ = false;
+        drag_lines_ = false;
+        drag_rect_ = false;
+        if (!dnd_pending_ || tabs_.empty()) {
+            dnd_pending_ = false;
+            dnd_active_ = false;
+            return;
+        }
+        auto& tab = active_tab();
+        const bool active = dnd_active_;
+        dnd_pending_ = false;
+        dnd_active_ = false;
+        const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
+        const std::size_t drop = dnd_drop_pos_;
+        if (!active || (drop >= s.start() && drop <= s.end())) {
+            tab.buffer.set_selections({Sel::caret(dnd_click_pos_)});
+            sync_tabs_ui();
+            return;
+        }
+        const std::string text = selected_text_or_word(tab);
+        const std::size_t n = utf8::char_count(text);
+        std::vector<TextEdit> edits;
+        std::size_t new_start = drop;
+        if (copy) {
+            edits.push_back(TextEdit{drop, drop, text});
+        } else if (drop < s.start()) {
+            edits.push_back(TextEdit{drop, drop, text});
+            edits.push_back(TextEdit{s.start(), s.end(), ""});
+        } else {
+            edits.push_back(TextEdit{s.start(), s.end(), ""});
+            edits.push_back(TextEdit{drop, drop, text});
+            new_start = drop - n;
+        }
+        tab.buffer.apply_edits(edits, EditKind::Other);
+        tab.buffer.set_selections({Sel::range(new_start, new_start + n)});
+        tab.ed->fold_key = editor::DocKey{};
+        ensure_caret_visible();
+        sync_tabs_ui();
+    }
+
     void zoom_by(int step) {
         settings_.font_size = std::clamp(settings_.font_size + step, 9, 48);
         rebuild_fonts();
@@ -4120,6 +4163,11 @@ class MainWindow {
             return;
         }
         const std::size_t pos = hit_test_char_pos(canvas, tab, x, y);
+        if (dnd_pending_) {
+            dnd_active_ = dnd_active_ || pos != dnd_click_pos_;
+            dnd_drop_pos_ = pos;
+            return;
+        }
         tab.buffer.set_selections({Sel::range(drag_anchor_, pos)});
     }
 
@@ -4242,6 +4290,18 @@ class MainWindow {
         }
         drag_lines_ = false;
         drag_rect_ = false;
+        dnd_pending_ = false;
+        dnd_active_ = false;
+        const Sel cur_sel = tab.buffer.selections()[tab.buffer.primary_selection()];
+        if (!alt && !shift && !ctrl && tab.buffer.selections().size() == 1 && !cur_sel.is_empty() &&
+            pos > cur_sel.start() && pos < cur_sel.end()) {
+            dnd_pending_ = true;
+            dnd_click_pos_ = pos;
+            dnd_drop_pos_ = pos;
+            dragging_ = true;
+            ::SetCapture(canvas);
+            return;
+        }
         if (alt) {
             const Sel cur = tab.buffer.selections()[tab.buffer.primary_selection()];
             if (shift && st.rect_active) {
@@ -5107,6 +5167,13 @@ class MainWindow {
                     }
                 }
             }
+            // drag-and-drop insertion point
+            if (dnd_active_ && is_focused_pane && dnd_drop_pos_ >= vr.char_start &&
+                dnd_drop_pos_ <= vr.char_end) {
+                const int cx = cell_x(char_index_to_cell_col(seg_line, dnd_drop_pos_ - vr.char_start));
+                RECT cr{cx, y, cx + std::max(2, dpi_scale(2)), y + line_h_};
+                ::FillRect(mem_dc, &cr, static_cast<HBRUSH>(caret_brush.get()));
+            }
             ::RestoreDC(mem_dc, saved_dc);
         }
     }
@@ -5197,6 +5264,7 @@ class MainWindow {
         st.rect_active = false;
 
         auto finish = [&]() {
+            tab.ed->fold_key = editor::DocKey{};
             ensure_caret_visible();
             caret_visible_ = true;
             sync_tabs_ui();
@@ -5225,8 +5293,8 @@ class MainWindow {
             const bool shift = (::GetKeyState(VK_SHIFT) & 0x8000) != 0;
             bool multi_line = false;
             for (const Sel& s : tab.buffer.selections()) {
-                const auto [a, b] = sel_line_span(tab, s);
-                multi_line = multi_line || (b > a);
+                multi_line = multi_line ||
+                             tab.buffer.char_to_line(s.start()) != tab.buffer.char_to_line(s.end());
             }
             if (shift || multi_line) {
                 indent_selected_lines(tab, !shift);
@@ -5363,6 +5431,7 @@ class MainWindow {
             static_cast<std::size_t>(std::max(1, visible_line_count(canvas) - 1));
         auto finish_edit = [&]() {
             st.rect_active = false;
+            st.fold_key = editor::DocKey{};
             ensure_caret_visible();
             caret_visible_ = true;
             sync_tabs_ui();
@@ -5907,11 +5976,8 @@ class MainWindow {
             }
             case WM_LBUTTONUP: {
                 if (self->dragging_) {
-                    self->dragging_ = false;
-                    self->drag_lines_ = false;
-                    self->drag_rect_ = false;
-                    ::KillTimer(hwnd, kTimerAutoScroll);
                     ::ReleaseCapture();
+                    self->finish_mouse_drag(hwnd, (wp & MK_CONTROL) != 0);
                 }
                 return 0;
             }
@@ -6052,6 +6118,10 @@ class MainWindow {
     int wheel_accum_{0};
     int hwheel_accum_{0};
     wchar_t pending_high_surrogate_{0};
+    bool dnd_pending_{false};
+    bool dnd_active_{false};
+    std::size_t dnd_click_pos_{0};
+    std::size_t dnd_drop_pos_{0};
 
     HINSTANCE hinst_{nullptr};
     HWND hwnd_{nullptr};
