@@ -55,6 +55,15 @@ struct Settings {
     /// Row height multiplier (EditorViewOptions::line_spacing). The legacy "line_spacing"
     /// key is still parsed into `line_spacing` but no longer drives the editor.
     double view_line_spacing{1.0};
+    // Find/Replace dialog state (most recent first) and option bits (see win32_gui.cpp).
+    std::vector<std::string> find_history{};
+    std::vector<std::string> replace_history{};
+    std::vector<std::string> filter_history{};
+    std::vector<std::string> directory_history{};
+    int find_options{-1};
+    // Word completion (Preferences > 自動完成).
+    bool autocomplete{false};
+    int autocomplete_from_char{3};
 
     /// Serializes settings to formatted JSON.
     std::string to_json() const;
