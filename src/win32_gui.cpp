@@ -617,7 +617,7 @@ struct DocumentTab {
         if (!path.empty()) {
             return path.filename().wstring();
         }
-        return L"新文件 " + std::to_wstring(std::max(1, untitled_no));
+        return L"new " + std::to_wstring(std::max(1, untitled_no));  // Notepad++ naming
     }
 };
 
