@@ -5322,10 +5322,15 @@ class MainWindow {
         auto& tab = active_tab();
         const Sel s = tab.buffer.selections()[tab.buffer.primary_selection()];
         dialogs::GoToRequest req;
+        // Offsets are positions in the saved file, as in Notepad++: UTF-8 bytes with the
+        // document's EOL width (the in-memory text is LF-only).
+        const std::size_t extra = tab.eol == file_io::Eol::Crlf ? 1 : 0;
+        const std::string& text = tab.buffer.text();
         req.current_line = tab.buffer.char_to_line(s.head) + 1;
-        req.current_offset = utf8::char_to_byte(tab.buffer.text(), s.head);
+        req.current_offset =
+            utf8::char_to_byte(text, s.head) + (req.current_line - 1) * extra;
         req.max_line = tab.buffer.line_count();
-        req.max_offset = tab.buffer.text().size();
+        req.max_offset = text.size() + (req.max_line - 1) * extra;
         const auto r = dialogs::show_goto(hwnd_, req, chrome().is_dark);
         if (!r.has_value()) {
             return;
@@ -5336,9 +5341,29 @@ class MainWindow {
                 std::clamp<std::uint64_t>(r->value, 1, tab.buffer.line_count()) - 1);
             pos = tab.buffer.line_to_char(line);
         } else {
-            const std::size_t b = static_cast<std::size_t>(
-                std::min<std::uint64_t>(r->value, tab.buffer.text().size()));
-            pos = utf8::byte_to_char(tab.buffer.text(), b);
+            const std::string& text = tab.buffer.text();
+            const std::size_t extra = tab.eol == file_io::Eol::Crlf ? 1 : 0;
+            const std::uint64_t want = r->value;
+            // Last line whose file offset is <= want (line starts grow monotonically).
+            std::size_t lo = 0;
+            std::size_t hi = tab.buffer.line_count() - 1;
+            const auto line_file_start = [&](std::size_t l) {
+                return static_cast<std::uint64_t>(
+                    utf8::char_to_byte(text, tab.buffer.line_to_char(l)) + l * extra);
+            };
+            while (lo < hi) {
+                const std::size_t mid = lo + (hi - lo + 1) / 2;
+                if (line_file_start(mid) <= want) {
+                    lo = mid;
+                } else {
+                    hi = mid - 1;
+                }
+            }
+            const std::size_t lb = utf8::char_to_byte(text, tab.buffer.line_to_char(lo));
+            const std::size_t line_len = tab.buffer.line_text(lo).size();
+            const std::size_t in_line = static_cast<std::size_t>(
+                std::min<std::uint64_t>(want - line_file_start(lo), line_len));
+            pos = utf8::byte_to_char(text, lb + in_line);
         }
         tab.buffer.set_selections({Sel::caret(pos)});
         ensure_line_visible(tab, tab.buffer.char_to_line(pos));
