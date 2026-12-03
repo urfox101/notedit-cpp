@@ -308,7 +308,7 @@ std::optional<IconPack> load_icon_pack_from_dir(const std::filesystem::path& dir
 
     IconPack pack;
     pack.name = "notedit-icons";
-    pack.version = "0.8.0";
+    pack.version = NOTEDIT_VERSION;
     pack.source_dir = dir;
 
     const std::filesystem::path manifest_path = dir / "manifest.json";
@@ -372,7 +372,7 @@ bool export_icon_pack(const IconPack& pack, const std::filesystem::path& dest_di
         }
 
         const std::string pack_name = pack.name.empty() ? "notedit-icons" : pack.name;
-        const std::string pack_version = pack.version.empty() ? "0.8.0" : pack.version;
+        const std::string pack_version = pack.version.empty() ? std::string(NOTEDIT_VERSION) : pack.version;
 
         std::ostringstream oss;
         oss << "{\n"

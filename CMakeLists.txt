@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(notedit_cpp VERSION 0.8.0 LANGUAGES CXX)
+project(notedit_cpp VERSION 0.9.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -36,9 +36,15 @@ file(GLOB NOTEDIT_CORE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/sr
 list(FILTER NOTEDIT_CORE_SOURCES EXCLUDE REGEX "/(main|win32_[A-Za-z0-9_]+)\\.cpp$")
 add_library(notedit_core STATIC ${NOTEDIT_CORE_SOURCES})
 
+# Single version source: project(VERSION) -> generated notedit/version.hpp (plain #defines, so
+# the resource compiler can include it too) and the NOTEDIT_VERSION compile definition.
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/cmake/version.hpp.in
+               ${CMAKE_CURRENT_BINARY_DIR}/generated/notedit/version.hpp @ONLY)
 target_include_directories(notedit_core PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
+    $<BUILD_INTERFACE:${CMAKE_CURRENT_BINARY_DIR}/generated>
 )
+target_compile_definitions(notedit_core PUBLIC NOTEDIT_VERSION="${PROJECT_VERSION}")
 target_compile_features(notedit_core PUBLIC cxx_std_20)
 target_link_libraries(notedit_core PRIVATE notedit_warnings notedit_sanitizers)
 if(WIN32)

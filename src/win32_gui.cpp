@@ -15,6 +15,7 @@
 
 
 #include "notedit/autocomplete.hpp"
+#include "notedit/version.hpp"
 #include "notedit/highlight.hpp"
 #include "notedit/preview.hpp"
 #include "notedit/recovery.hpp"
@@ -5350,7 +5351,7 @@ class MainWindow {
         info.icon = static_cast<HICON>(::LoadImageW(hinst_, MAKEINTRESOURCEW(IDI_APP_ICON),
                                                     IMAGE_ICON, 64, 64, LR_SHARED));
         info.app_name = L"NotEdit C++20";
-        info.version = L"0.8.0";
+        info.version = NOTEDIT_VERSION_WSTR;
         info.build_info = L"建置：" + to_wide(std::string(__DATE__)) + L" " +
                           to_wide(std::string(__TIME__)) +
 #if defined(__clang__)
