@@ -2498,8 +2498,8 @@ class MainWindow {
         const int p5 = dpi_scale(48);
         const int p4 = dpi_scale(130);
         const int p3 = dpi_scale(130);
-        const int p2 = dpi_scale(330);
-        const int p1 = dpi_scale(230);
+        const int p2 = dpi_scale(340);
+        const int p1 = dpi_scale(280);
         int parts[6] = {
             std::max(dpi_scale(120), w - p1 - p2 - p3 - p4 - p5),
             std::max(dpi_scale(240), w - p2 - p3 - p4 - p5),
@@ -2956,6 +2956,7 @@ class MainWindow {
         ::GetClientRect(hwnd_, &rc);
         ::SendMessageW(status_hwnd_, WM_SIZE, 0, 0);
         update_status_bar_parts();
+        update_status_bar();
 
         RECT sb_rc{};
         ::GetWindowRect(status_hwnd_, &sb_rc);
