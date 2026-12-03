@@ -6021,14 +6021,17 @@ class MainWindow {
             widest = std::max(widest, static_cast<int>(ws.size()));
         }
         ::SendMessageW(ac_popup_, LB_SETCURSEL, 0, 0);
-        // Position under the caret (folded / wrapped rows are approximated by line index).
+        // Position under the word start, through the editor's visual-row mapping so folded
+        // and wrapped rows are accounted for.
         HWND canvas = active_canvas();
-        const std::size_t ln = tab.buffer.char_to_line(b);
-        const std::size_t cell =
-            char_index_to_cell_col(tab.buffer.line_text(ln), a - tab.buffer.line_to_char(ln));
-        POINT pt{text_origin_x(tab) +
-                     static_cast<int>(cell > tab.left_col ? cell - tab.left_col : 0) * char_w_,
-                 static_cast<int>(ln > tab.top_line ? ln - tab.top_line + 1 : 1) * line_h_};
+        const auto* vrows = view_rows(canvas, tab);
+        const std::size_t row = view_row_of_pos(vrows, tab, a);
+        const VisualRow vr = view_row_at(vrows, tab, row);
+        const std::size_t cell = cell_in_row(tab, vr, a);
+        const std::size_t hscroll = settings_.word_wrap ? 0 : tab.left_col;
+        POINT pt{text_origin_x(tab) + static_cast<int>(cell > hscroll ? cell - hscroll : 0) * char_w_,
+                 canvas_top_pad() +
+                     static_cast<int>(row >= tab.top_line ? row - tab.top_line + 1 : 1) * line_h_};
         ::ClientToScreen(canvas, &pt);
         const int item_h = static_cast<int>(::SendMessageW(ac_popup_, LB_GETITEMHEIGHT, 0, 0));
         const int rows = std::min<int>(static_cast<int>(ac_items_.size()), 10);
