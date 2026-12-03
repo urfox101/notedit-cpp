@@ -483,3 +483,37 @@ TEST(SymbolsFuzz, SymbolsAreSortedAndInBounds) {
         }
     }
 }
+
+TEST(Folding, CppRawStringIsNotAFoldPoint) {
+    const std::string src =
+        "void f() {\n"                          // 0
+        "    const char* raw = R\"x(raw \"string\"\n" // 1
+        "more text\n"                           // 2
+        ")x\";\n"                               // 3
+        "    /* multi\n"                        // 4
+        "       line */\n"                      // 5
+        "}\n";                                  // 6
+    const auto v = ranges("cpp", src);
+    EXPECT_TRUE(contains(v, 0, 6));
+    EXPECT_TRUE(contains(v, 4, 5));
+    for (const auto& r : v) {
+        EXPECT_NE(r.first, 1U) << "raw string opened a fold at line 1";
+    }
+}
+
+TEST(Folding, PythonIndentIgnoresLinesInsideMultilineString) {
+    const std::string src =
+        "def f():\n"          // 0
+        "    return '''multi\n" // 1
+        "line'''\n"           // 2
+        "\n"                  // 3
+        "def g():\n"          // 4
+        "    pass\n";         // 5
+    const auto v = ranges("python", src);
+    EXPECT_TRUE(contains(v, 0, 2)) ;
+    EXPECT_TRUE(contains(v, 4, 5));
+    for (const auto& r : v) {
+        EXPECT_NE(r.first, 2U);
+        EXPECT_NE(r.first, 1U);
+    }
+}
