@@ -94,7 +94,6 @@ private:
         set_default_button(IDOK);
 
         refresh({});
-        if (!rows_.empty()) select_only(0);
         update_buttons();
         return list_;
     }
@@ -214,6 +213,11 @@ private:
         rows_ = host_.list_documents ? host_.list_documents() : std::vector<WindowEntry>{};
         sort_rows();
         populate(keep_selected);
+        if (::SendMessageW(list_, LVM_GETSELECTEDCOUNT, 0, 0) == 0 && !rows_.empty()) {
+            // Like Notepad++: fall back to the active document's row (else the first row).
+            const auto it = std::find_if(rows_.begin(), rows_.end(), [](const WindowEntry& e) { return e.is_active; });
+            select_only(it == rows_.end() ? 0 : static_cast<int>(it - rows_.begin()));
+        }
         update_buttons();
     }
 
@@ -270,7 +274,6 @@ private:
             const auto ids = selected_ids();
             if (!ids.empty() && host_.close) host_.close(ids);
             refresh(ids);
-            if (::SendMessageW(list_, LVM_GETSELECTEDCOUNT, 0, 0) == 0 && !rows_.empty()) select_only(0);
             update_buttons();
             ::SetFocus(list_);
             return true;

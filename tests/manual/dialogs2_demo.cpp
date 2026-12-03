@@ -28,7 +28,7 @@ std::vector<WindowEntry> g_docs = {
     {1, L"main.cpp", L"C:\\src\\app\\main.cpp", L"C++ source file", 12345, true},
     {2, L"README.md", L"C:\\src\\app\\README.md", L"Markdown", 2048, false},
     {3, L"new 1", L"", L"Normal text file", 0, true},
-    {4, L"build.ninja", L"C:\\src\\app\\build\\build.ninja", L"Normal text file", 987654, false},
+    {4, L"build.ninja", L"C:\\src\\app\\build\\build.ninja", L"Normal text file", 987654, false, true},
     {5, L"style.css", L"C:\\src\\web\\style.css", L"CSS", 4321, false},
 };
 
@@ -43,10 +43,18 @@ bool dark_checked() { return g_main && ::SendDlgItemMessageW(g_main, ID_DARK, BM
 
 void open_prefs(HWND owner, bool dark, int page) {
     PreferencesHost host;
-    host.theme_names = {L"Default", L"Deep Black", L"Obsidian", L"Solarized"};
+    host.theme_names = {L"Notepad++ 預設", L"Notepad++ 深色", L"GitHub Light", L"One Dark"};
+    if (g_prefs.theme.empty()) g_prefs.theme = g_prefs.dark_mode ? L"Notepad++ 深色" : L"Notepad++ 預設";
     host.languages = {L"Normal text", L"C++", L"Python", L"Markdown"};
     host.initial_page = page;
     host.on_apply = [](const PreferencesModel& m) {
+        // Like the real host: a light/dark toggle switches to the matching theme variant.
+        static const std::pair<const wchar_t*, const wchar_t*> pairs[] = {{L"Notepad++ 預設", L"Notepad++ 深色"},
+                                                                         {L"GitHub Light", L"One Dark"}};
+        for (const auto& [light, darkv] : pairs) {
+            if (m.dark_mode && g_prefs.theme == light) g_prefs.theme = darkv;
+            if (!m.dark_mode && g_prefs.theme == darkv) g_prefs.theme = light;
+        }
         log(L"apply: dark=" + std::to_wstring(m.dark_mode) + L" theme=" + m.theme + L" tab=" +
             std::to_wstring(m.tab_width) + L" eol=" + std::to_wstring(static_cast<int>(m.new_doc_eol)) + L" font=" +
             m.font_name + L" " + std::to_wstring(m.font_points));
@@ -121,6 +129,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmd, int show) {
     int page = 0;
     if (const auto p = args.find(L"page="); p != std::wstring::npos) page = _wtoi(args.c_str() + p + 5);
     const bool dark = args.find(L"dark") != std::wstring::npos;
+    g_prefs.dark_mode = dark;
     if (args.rfind(L"prefs", 0) == 0) {
         open_prefs(nullptr, dark, page);
         return 0;

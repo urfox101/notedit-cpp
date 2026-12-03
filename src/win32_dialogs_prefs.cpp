@@ -5,6 +5,7 @@
 
 #include <windows.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 
 #include <algorithm>
 #include <array>
@@ -294,7 +295,61 @@ private:
     // ----- change handling ---------------------------------------------------
     void commit() {
         changed_ = true;
-        if (host_.on_apply) host_.on_apply(m_);
+        if (host_.on_apply) {
+            host_.on_apply(m_);
+            sync_from_model();  // the host may adjust fields (e.g. theme on a light/dark toggle)
+        }
+    }
+
+    void select_combo(int id, const std::wstring& value) {
+        const LRESULT i = ::SendMessageW(item(id), CB_FINDSTRINGEXACT, static_cast<WPARAM>(-1),
+                                         reinterpret_cast<LPARAM>(value.c_str()));
+        if (i != CB_ERR) ::SendMessageW(item(id), CB_SETCURSEL, static_cast<WPARAM>(i), 0);
+    }
+
+    // Refresh controls from the model without re-triggering on_apply. Number edits are
+    // left alone (the user may be typing in one).
+    void sync_from_model() {
+        const bool was_loading = loading_;
+        loading_ = true;
+        for (const auto& b : bools_)
+            if (checked(b.id) != m_.*(b.field)) set_checked(b.id, m_.*(b.field));
+        for (int i = 0; i < 3; ++i) set_checked(IDC_EOL0 + i, static_cast<int>(m_.new_doc_eol) == i);
+        for (int i = 0; i < 5; ++i) set_checked(IDC_ENC0 + i, static_cast<int>(m_.new_doc_encoding) == i);
+        for (int i = 0; i < 3; ++i) set_checked(IDC_IND0 + i, static_cast<int>(m_.auto_indent) == i);
+        select_combo(IDC_THEME, m_.theme);
+        if (!m_.new_doc_language.empty()) select_combo(IDC_LANG, m_.new_doc_language);
+        update_font_label();
+        update_enabled();
+        if (m_.dark_mode != dark()) retheme(m_.dark_mode);
+        loading_ = was_loading;
+    }
+
+    void retheme(bool d) {
+        set_dark_flag(d);
+        apply_theme();  // sets DWMWA_USE_IMMERSIVE_DARK_MODE
+        // DWM does not repaint the caption of a visible window by itself: force a
+        // frame change and a 1-px size nudge so the title bar picks up the new colour.
+        constexpr UINT kFlags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER;
+        ::SetWindowPos(hwnd_, nullptr, 0, 0, 0, 0, kFlags | SWP_NOSIZE | SWP_FRAMECHANGED);
+        RECT rc{};
+        ::GetWindowRect(hwnd_, &rc);
+        const int w = rc.right - rc.left;
+        const int h = rc.bottom - rc.top;
+        ::SetWindowPos(hwnd_, nullptr, 0, 0, w + 1, h, kFlags);
+        ::SetWindowPos(hwnd_, nullptr, 0, 0, w, h, kFlags);
+        ::RedrawWindow(hwnd_, nullptr, nullptr, RDW_FRAME | RDW_INVALIDATE | RDW_UPDATENOW | RDW_ALLCHILDREN);
+        // Windows 11: setting the caption colour makes DWM redraw the caption at once
+        // (DWMWA_CAPTION_COLOR = 35, DWMWA_COLOR_DEFAULT = 0xFFFFFFFF; fails harmlessly on Windows 10).
+        const COLORREF caption = d ? RGB(32, 32, 32) : 0xFFFFFFFFu;
+        ::DwmSetWindowAttribute(hwnd_, 35, &caption, sizeof(caption));
+        ::SendMessageW(hwnd_, WM_NCACTIVATE, FALSE, 0);
+        ::SendMessageW(hwnd_, WM_NCACTIVATE, TRUE, 0);
+        // Last resort that always works: re-show the frame (brief flicker, focus kept).
+        HWND focus = ::GetFocus();
+        ::ShowWindow(hwnd_, SW_HIDE);
+        ::ShowWindow(hwnd_, SW_SHOW);
+        if (focus) ::SetFocus(focus);
     }
 
     template <typename T>
@@ -345,17 +400,9 @@ private:
         }
         for (const auto& b : bools_) {
             if (b.id == id && code == BN_CLICKED) {
-                const bool v = checked(id);
-                const bool was_dark = m_.dark_mode;
-                set_field(b.field, v);
+                set_field(b.field, checked(id));
                 update_enabled();
-                if (b.field == &M::dark_mode && was_dark != m_.dark_mode) {
-                    set_dark_flag(m_.dark_mode);
-                    apply_theme();
-                    // make DWM repaint the caption in the new colour
-                    ::SendMessageW(hwnd_, WM_NCACTIVATE, FALSE, 0);
-                    ::SendMessageW(hwnd_, WM_NCACTIVATE, TRUE, 0);
-                }
+                if (m_.dark_mode != dark()) retheme(m_.dark_mode);
                 return true;
             }
         }
