@@ -57,7 +57,7 @@ enum Ids : int {
 };
 
 constexpr std::size_t kHistoryMax = 30;
-constexpr int kClientW = 514;
+constexpr int kClientW = 560;
 
 void push_history(std::vector<std::wstring>& h, const std::wstring& s) {
     if (s.empty()) return;
@@ -107,7 +107,8 @@ struct FindReplaceDialog::Impl : detail::DialogBase {
 
     // ---- public-facing operations -----------------------------------------------------------
     bool create(HWND owner) {
-        if (hwnd_) return true;
+        if (hwnd_ && ::IsWindow(hwnd_)) return true;
+        hwnd_ = nullptr;  // destroyed together with a previous owner
         created = create_modeless(owner, L"尋找");
         return created;
     }
@@ -120,7 +121,7 @@ struct FindReplaceDialog::Impl : detail::DialogBase {
         set_client_size(kClientW, 300);
         const int tab_h = 26;
         HWND tab = add(WC_TABCONTROLW, L"", WS_TABSTOP | WS_CLIPSIBLINGS | TCS_OWNERDRAWFIXED | TCS_FIXEDWIDTH, 6, 6,
-                       502, tab_h, IDC_TAB);
+                       548, tab_h, IDC_TAB);
         const wchar_t* names[] = {L"尋找", L"取代", L"在檔案中尋找", L"標記"};
         for (int i = 0; i < 4; ++i) {
             TCITEMW ti{};
@@ -131,14 +132,14 @@ struct FindReplaceDialog::Impl : detail::DialogBase {
         ::SendMessageW(tab, TCM_SETITEMSIZE, 0, MAKELPARAM(S(112), S(24)));
 
         label(L"尋找目標(&N):", 10, 42, 80, 18, IDC_FIND_LABEL);
-        combo(IDC_FIND_COMBO, 92, 38, 286);
+        combo(IDC_FIND_COMBO, 92, 38, 318);
         label(L"取代為(&P):", 10, 70, 80, 18, IDC_REPL_LABEL);
-        combo(IDC_REPL_COMBO, 92, 66, 286);
+        combo(IDC_REPL_COMBO, 92, 66, 318);
         label(L"篩選條件(&T):", 10, 98, 80, 18, IDC_FILT_LABEL);
-        combo(IDC_FILT_COMBO, 92, 94, 286);
+        combo(IDC_FILT_COMBO, 92, 94, 318);
         label(L"目錄(&D):", 10, 126, 80, 18, IDC_DIR_LABEL);
-        combo(IDC_DIR_COMBO, 92, 122, 250);
-        push(IDC_DIR_BROWSE, L"…", 346, 121, 32, 24);
+        combo(IDC_DIR_COMBO, 92, 122, 282);
+        push(IDC_DIR_BROWSE, L"…", 378, 121, 32, 24);
 
         check(IDC_BACKWARD, L"反向搜尋(&B)", 10, 72, 170);
         check(IDC_WHOLE, L"全字拼寫須符合(&W)", 10, 94, 170);
@@ -151,32 +152,32 @@ struct FindReplaceDialog::Impl : detail::DialogBase {
         check(IDC_RECURSE, L"包含子資料夾(&U)", 10, 160, 170);
         check(IDC_HIDDEN, L"包含隱藏資料夾(&H)", 10, 160, 170);
 
-        group(L"搜尋模式", 190, 64, 188, 112, IDC_MODE_GROUP);
-        radio(IDC_MODE_NORMAL, L"一般(&G)", 200, 84, 168, 18, WS_GROUP | WS_TABSTOP);
-        radio(IDC_MODE_EXT, L"延伸 (\\n, \\r, \\t, \\0, \\x...)(&X)", 200, 106, 172);
-        radio(IDC_MODE_REGEX, L"正規表示式(&E)", 200, 128, 168);
+        group(L"搜尋模式", 190, 64, 220, 112, IDC_MODE_GROUP);
+        radio(IDC_MODE_NORMAL, L"一般(&G)", 200, 84, 204, 18, WS_GROUP | WS_TABSTOP);
+        radio(IDC_MODE_EXT, L"延伸 (\\n, \\r, \\t, \\0, \\x...)(&X)", 200, 106, 204);
+        radio(IDC_MODE_REGEX, L"正規表示式(&E)", 200, 128, 204);
         check(IDC_DOTNL, L". 符合換行(&.)", 218, 150, 150, 18, WS_GROUP);
 
-        group(L"透明度", 6, 190, 502, 50, IDC_TRANS_GROUP);
+        group(L"透明度", 6, 190, 548, 50, IDC_TRANS_GROUP);
         check(IDC_TRANS_CHECK, L"失去焦點時透明(&Z)", 16, 210, 170);
-        HWND sl = add(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 196, 206, 300, 28, IDC_TRANS_SLIDER);
+        HWND sl = add(TRACKBAR_CLASSW, L"", TBS_HORZ | TBS_NOTICKS | WS_TABSTOP, 196, 206, 348, 28, IDC_TRANS_SLIDER);
         ::SendMessageW(sl, TBM_SETRANGE, TRUE, MAKELPARAM(30, 255));
 
-        label(L"", 10, 250, 494, 18, IDC_STATUS, SS_NOPREFIX);
+        label(L"", 10, 250, 540, 18, IDC_STATUS, SS_NOPREFIX);
 
-        push(IDC_B_FINDNEXT, L"找下一個(&F)", 388, 38, 116);
-        push(IDC_B_COUNT, L"計數(&O)", 388, 38, 116);
-        push(IDC_B_FINDALLCUR, L"在目前文件中尋找全部(&L)", 388, 38, 116, 40, BS_MULTILINE);
-        push(IDC_B_FINDALLOPEN, L"在所有已開啟的文件中尋找全部(&V)", 388, 38, 116, 40, BS_MULTILINE);
-        push(IDC_B_REPLACE, L"取代(&S)", 388, 38, 116);
-        push(IDC_B_REPLACEALL, L"全部取代(&A)", 388, 38, 116);
-        push(IDC_B_REPLACEALLOPEN, L"取代所有已開啟文件(&U)", 388, 38, 116, 40, BS_MULTILINE);
-        push(IDC_B_FINDINFILES, L"全部尋找(&I)", 388, 38, 116);
-        push(IDC_B_REPLACEINFILES, L"在檔案中取代(&R)", 388, 38, 116);
-        push(IDC_B_MARKALL, L"全部標記(&A)", 388, 38, 116);
-        push(IDC_B_CLEARMARKS, L"清除所有標記(&S)", 388, 38, 116);
-        push(IDC_B_COPYMARKED, L"複製標記的文字(&Y)", 388, 38, 116);
-        push(IDC_B_CLOSE, L"關閉", 388, 38, 116);
+        push(IDC_B_FINDNEXT, L"找下一個(&F)", 420, 38, 130);
+        push(IDC_B_COUNT, L"計數(&O)", 420, 38, 130);
+        push(IDC_B_FINDALLCUR, L"在目前文件中尋找全部(&L)", 420, 38, 130, 40, BS_MULTILINE);
+        push(IDC_B_FINDALLOPEN, L"在所有已開啟的文件中尋找全部(&V)", 420, 38, 130, 40, BS_MULTILINE);
+        push(IDC_B_REPLACE, L"取代(&S)", 420, 38, 130);
+        push(IDC_B_REPLACEALL, L"全部取代(&A)", 420, 38, 130);
+        push(IDC_B_REPLACEALLOPEN, L"取代所有已開啟文件(&U)", 420, 38, 130, 40, BS_MULTILINE);
+        push(IDC_B_FINDINFILES, L"全部尋找(&I)", 420, 38, 130);
+        push(IDC_B_REPLACEINFILES, L"在檔案中取代(&R)", 420, 38, 130);
+        push(IDC_B_MARKALL, L"全部標記(&A)", 420, 38, 130);
+        push(IDC_B_CLEARMARKS, L"清除所有標記(&S)", 420, 38, 130);
+        push(IDC_B_COPYMARKED, L"複製標記的文字(&Y)", 420, 38, 130);
+        push(IDC_B_CLOSE, L"關閉", 420, 38, 130);
 
         push_state();
         layout();
@@ -261,7 +262,7 @@ struct FindReplaceDialog::Impl : detail::DialogBase {
 
         auto row = [&](int lbl, int cmb, int y) {
             place(item(lbl), 10, y + 4, 80, 18);
-            place(item(cmb), 92, y, 286, 200);
+            place(item(cmb), 92, y, 318, 200);
             show(lbl, true);
             show(cmb, true);
         };
@@ -273,8 +274,8 @@ struct FindReplaceDialog::Impl : detail::DialogBase {
         if (fif) {
             row(IDC_FILT_LABEL, IDC_FILT_COMBO, 94);
             row(IDC_DIR_LABEL, IDC_DIR_COMBO, 122);
-            place(item(IDC_DIR_COMBO), 92, 122, 250, 200);
-            place(item(IDC_DIR_BROWSE), 346, 121, 32, 24);
+            place(item(IDC_DIR_COMBO), 92, 122, 282, 200);
+            place(item(IDC_DIR_BROWSE), 378, 121, 32, 24);
             show(IDC_DIR_BROWSE, true);
             y0 = 156;
         }
@@ -293,11 +294,11 @@ struct FindReplaceDialog::Impl : detail::DialogBase {
         const int checks_bottom = y;
 
         const int gy = y0 - 8;
-        place(item(IDC_MODE_GROUP), 190, gy, 188, 112);
-        place(item(IDC_MODE_NORMAL), 200, gy + 20, 168, 18);
-        place(item(IDC_MODE_EXT), 200, gy + 42, 172, 18);
-        place(item(IDC_MODE_REGEX), 200, gy + 64, 168, 18);
-        place(item(IDC_DOTNL), 218, gy + 86, 150, 18);
+        place(item(IDC_MODE_GROUP), 190, gy, 220, 112);
+        place(item(IDC_MODE_NORMAL), 200, gy + 20, 204, 18);
+        place(item(IDC_MODE_EXT), 200, gy + 42, 204, 18);
+        place(item(IDC_MODE_REGEX), 200, gy + 64, 204, 18);
+        place(item(IDC_DOTNL), 218, gy + 86, 186, 18);
 
         std::vector<int> buttons;
         if (find) buttons = {IDC_B_FINDNEXT, IDC_B_COUNT, IDC_B_FINDALLCUR, IDC_B_FINDALLOPEN, IDC_B_CLOSE};
@@ -308,15 +309,15 @@ struct FindReplaceDialog::Impl : detail::DialogBase {
         for (int id : buttons) {
             const bool tall = id == IDC_B_FINDALLCUR || id == IDC_B_FINDALLOPEN || id == IDC_B_REPLACEALLOPEN;
             const int bh = tall ? 40 : 24;
-            place(item(id), 388, by, 116, bh);
+            place(item(id), 420, by, 130, bh);
             show(id, true);
             by += bh + 6;
         }
         const int bottom = std::max({checks_bottom, gy + 112, by - 6}) + 10;
-        place(item(IDC_TRANS_GROUP), 6, bottom, 502, 50);
+        place(item(IDC_TRANS_GROUP), 6, bottom, 548, 50);
         place(item(IDC_TRANS_CHECK), 16, bottom + 20, 170, 18);
-        place(item(IDC_TRANS_SLIDER), 196, bottom + 16, 300, 28);
-        place(item(IDC_STATUS), 10, bottom + 58, 494, 18);
+        place(item(IDC_TRANS_SLIDER), 196, bottom + 16, 348, 28);
+        place(item(IDC_STATUS), 10, bottom + 58, 540, 18);
         set_client_size(kClientW, bottom + 58 + 18 + 8);
 
         set_default_button(find || repl ? IDC_B_FINDNEXT : fif ? IDC_B_FINDINFILES : IDC_B_MARKALL);
@@ -487,9 +488,9 @@ struct FindReplaceDialog::Impl : detail::DialogBase {
             const bool sel = (d->itemState & ODS_SELECTED) != 0;
             COLORREF bg = dark() ? (sel ? RGB(60, 60, 60) : RGB(36, 36, 36))
                                  : (sel ? ::GetSysColor(COLOR_WINDOW) : ::GetSysColor(COLOR_BTNFACE));
-            HBRUSH br = ::CreateSolidBrush(bg);
-            ::FillRect(d->hDC, &d->rcItem, br);
-            ::DeleteObject(br);
+            detail::GdiBrush br;
+            br.set(bg);
+            ::FillRect(d->hDC, &d->rcItem, br.get());
             wchar_t buf[64]{};
             TCITEMW ti{};
             ti.mask = TCIF_TEXT;
@@ -523,6 +524,10 @@ struct FindReplaceDialog::Impl : detail::DialogBase {
         default:
             return false;
         }
+    }
+
+    void on_dpi_changed() override {
+        if (hwnd_) ::SendMessageW(item(IDC_TAB), TCM_SETITEMSIZE, 0, MAKELPARAM(S(112), S(24)));
     }
 
     void on_theme_changed() override {
