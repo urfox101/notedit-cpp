@@ -1319,7 +1319,7 @@ class MainWindow {
             if (msg.message == WM_KEYUP || msg.message == WM_LBUTTONUP ||
                 msg.message == WM_MOUSEWHEEL || msg.message == WM_KEYDOWN) {
                 if (msg.message != WM_KEYDOWN) {
-                    invalidate_toolbar();
+                    refresh_frame_light();
                 }
                 apply_scroll_sync();
             }
@@ -1329,6 +1329,25 @@ class MainWindow {
         }
         wait_fif_thread();
         return static_cast<int>(msg.wParam);
+    }
+
+    /// Cheap refresh after editor input: toolbar enable state, tab save-state marks, title.
+    void refresh_frame_light() {
+        invalidate_toolbar();
+        if (tab_hwnd_ != nullptr) {
+            ::InvalidateRect(tab_hwnd_, nullptr, FALSE);
+        }
+        if (!tabs_.empty()) {
+            const auto& at = active_tab();
+            const std::wstring title = (at.is_dirty() ? L"*" : L"") +
+                                       (at.path.empty() ? at.tab_title() : at.path.wstring()) +
+                                       L" - NotEdit";
+            wchar_t cur[1024]{};
+            ::GetWindowTextW(hwnd_, cur, 1024);
+            if (title != cur) {
+                ::SetWindowTextW(hwnd_, title.c_str());
+            }
+        }
     }
 
     void refresh_menu_states(HMENU m) {
@@ -7119,6 +7138,9 @@ class MainWindow {
                 break;
             case WM_INITMENUPOPUP: {
                 auto* popup = reinterpret_cast<HMENU>(wp);
+                if (HIWORD(lp) != 0) {
+                    break; // system (window) menu: leave to DefWindowProc
+                }
                 if (popup == self->recent_menu_) {
                     self->rebuild_recent_menu();
                 } else if (popup == self->window_menu_) {
