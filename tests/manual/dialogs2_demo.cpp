@@ -28,7 +28,7 @@ std::vector<WindowEntry> g_docs = {
     {1, L"main.cpp", L"C:\\src\\app\\main.cpp", L"C++ source file", 12345, true},
     {2, L"README.md", L"C:\\src\\app\\README.md", L"Markdown", 2048, false},
     {3, L"new 1", L"", L"Normal text file", 0, true},
-    {4, L"build.ninja", L"C:\\src\\app\\build\\build.ninja", L"Normal text file", 987654, false},
+    {4, L"build.ninja", L"C:\\src\\app\\build\\build.ninja", L"Normal text file", 987654, false, true},
     {5, L"style.css", L"C:\\src\\web\\style.css", L"CSS", 4321, false},
 };
 

@@ -278,6 +278,7 @@ struct WindowEntry {
     std::wstring type;       // e.g. L"C++ source file"
     std::uint64_t size = 0;  // bytes
     bool modified = false;   // shown as a '*' after the name
+    bool is_active{false};   // the current document: selected when the dialog opens
 };
 enum class WindowsSortKey { Name, Path, Type, Size };
 struct WindowsDialogHost {
