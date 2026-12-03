@@ -68,9 +68,9 @@ private:
         ::SendMessageW(list_, LVM_SETEXTENDEDLISTVIEWSTYLE, 0,
                        LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_HEADERDRAGDROP);
         const std::array<std::pair<const wchar_t*, int>, 4> cols = {{
-            {L"名稱", 150},
-            {L"路徑", 210},
-            {L"類型", 90},
+            {L"名稱", 140},
+            {L"路徑", 196},
+            {L"類型", 114},
             {L"大小", 66},
         }};
         for (std::size_t i = 0; i < cols.size(); ++i) {
@@ -106,7 +106,7 @@ private:
 
     void on_dpi_changed() override {
         // column widths keep their proportions
-        const std::array<int, 4> w = {150, 210, 90, 66};
+        const std::array<int, 4> w = {140, 196, 114, 66};
         for (std::size_t i = 0; i < w.size(); ++i) ::SendMessageW(list_, LVM_SETCOLUMNWIDTH, i, S(w[i]));
     }
 
