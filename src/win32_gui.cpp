@@ -3782,6 +3782,7 @@ class MainWindow {
         if (!res.error.empty()) {
             ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0,
                            reinterpret_cast<LPARAM>(to_wide("錯誤：" + res.error).c_str()));
+            report_find(to_wide("錯誤：" + res.error), dialogs::StatusKind::NotFound);
             return;
         }
         if (res.is_replace) {
@@ -3792,6 +3793,11 @@ class MainWindow {
                 std::to_wstring(res.report.total_replacements) + L" 處，已建立 .bak 備份）";
             ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0,
                            reinterpret_cast<LPARAM>(summary.c_str()));
+            report_find(L"在檔案中取代：已在 " + std::to_wstring(res.report.files_modified) +
+                            L" 個檔案中取代 " + std::to_wstring(res.report.total_replacements) +
+                            L" 個",
+                        res.report.total_replacements > 0 ? dialogs::StatusKind::Success
+                                                          : dialogs::StatusKind::NotFound);
             for (const auto& [orig, bak] : last_rif_backups_) {
                 const std::wstring line =
                     L"已修改：" + orig.wstring() + L"  (備份：" + bak.filename().wstring() + L")";
@@ -3805,6 +3811,8 @@ class MainWindow {
         if (fif_hits_.empty()) {
             ::SendMessageW(bottom_hwnd_, LB_ADDSTRING, 0,
                            reinterpret_cast<LPARAM>(L"找不到任何符合項目。"));
+            report_find(L"在檔案中尋找：找不到 \"" + to_wide(res.needle) + L"\"",
+                        dialogs::StatusKind::NotFound);
             return;
         }
         fif_hit_tab_.assign(fif_hits_.size(), -1);
@@ -3824,6 +3832,9 @@ class MainWindow {
         add_row(L"搜尋 \"" + to_wide(res.needle) + L"\" (在 " + std::to_wstring(files) +
                     L" 個檔案中找到 " + std::to_wstring(fif_hits_.size()) + L" 個結果)",
                 0);
+        report_find(L"在檔案中尋找：在 " + std::to_wstring(files) + L" 個檔案中找到 " +
+                        std::to_wstring(fif_hits_.size()) + L" 個結果",
+                    dialogs::StatusKind::Success);
         for (std::size_t i = 0; i < fif_hits_.size(); ++i) {
             const auto& h = fif_hits_[i];
             if (i == 0 || h.path != fif_hits_[i - 1].path) {
