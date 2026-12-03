@@ -4367,7 +4367,8 @@ class MainWindow {
         auto it = tab.bookmarks.lower_bound(cur);
         const std::size_t line = (it == tab.bookmarks.begin()) ? *tab.bookmarks.rbegin() : *(--it);
         tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
-        tab.top_line = line > 3 ? (line - 3) : 0;
+        ensure_line_visible(tab, line);
+        ensure_caret_visible();
         sync_tabs_ui();
     }
 
@@ -5352,7 +5353,8 @@ class MainWindow {
         const std::size_t line =
             std::min(hit.line > 0 ? (hit.line - 1) : 0, tab.buffer.line_count() - 1);
         tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
-        tab.top_line = line > 3 ? (line - 3) : 0;
+        ensure_line_visible(tab, line);
+        ensure_caret_visible();
         sync_tabs_ui();
         ::SetFocus(active_canvas());
     }
@@ -6272,12 +6274,65 @@ class MainWindow {
             if (tab.hex_mode) {
                 break;
             }
-            const std::string clip = get_clipboard_utf8();
-            if (!clip.empty()) {
-                tab.buffer.insert_at_selections(clip);
-                ensure_caret_visible();
-                sync_tabs_ui();
+            std::string clip = get_clipboard_utf8();
+            if (clip.empty()) {
+                break;
             }
+            // Notepad++ column paste: N carets and exactly N clipboard lines -> one line each.
+            const auto sels = tab.buffer.selections();
+            if (sels.size() > 1) {
+                std::string norm;
+                norm.reserve(clip.size());
+                for (std::size_t k = 0; k < clip.size(); ++k) {
+                    if (clip[k] == '\r') {
+                        if (k + 1 < clip.size() && clip[k + 1] == '\n') {
+                            continue;
+                        }
+                        norm.push_back('\n');
+                    } else {
+                        norm.push_back(clip[k]);
+                    }
+                }
+                if (!norm.empty() && norm.back() == '\n') {
+                    norm.pop_back();
+                }
+                std::vector<std::string> lines;
+                std::size_t p = 0;
+                while (true) {
+                    const std::size_t nl = norm.find('\n', p);
+                    lines.push_back(norm.substr(p, nl == std::string::npos ? nl : nl - p));
+                    if (nl == std::string::npos) {
+                        break;
+                    }
+                    p = nl + 1;
+                }
+                if (lines.size() == sels.size()) {
+                    std::vector<std::size_t> order(sels.size());
+                    for (std::size_t k = 0; k < order.size(); ++k) {
+                        order[k] = k;
+                    }
+                    std::sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {
+                        return sels[a].start() < sels[b].start();
+                    });
+                    std::vector<SelEdit> edits;
+                    for (std::size_t k = 0; k < order.size(); ++k) {
+                        const Sel& s = sels[order[k]];
+                        SelEdit e;
+                        e.start = s.start();
+                        e.end = s.end();
+                        e.text = lines[k];
+                        e.caret = utf8::char_count(lines[k]);
+                        edits.push_back(std::move(e));
+                    }
+                    apply_selection_edits(tab, std::move(edits), EditKind::Other);
+                    ensure_caret_visible();
+                    sync_tabs_ui();
+                    break;
+                }
+            }
+            tab.buffer.insert_at_selections(clip);
+            ensure_caret_visible();
+            sync_tabs_ui();
             break;
         }
         case kCmdEditDelete:
@@ -6374,7 +6429,8 @@ class MainWindow {
                 target.has_value()) {
                 const std::size_t idx = *target - 1;
                 tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(idx))});
-                tab.top_line = idx > 3 ? (idx - 3) : 0;
+                ensure_line_visible(tab, idx);
+                ensure_caret_visible();
                 sync_tabs_ui();
             }
             break;
@@ -6415,7 +6471,8 @@ class MainWindow {
                 it = tab.bookmarks.begin();
             }
             tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(*it))});
-            tab.top_line = *it > 3 ? (*it - 3) : 0;
+            ensure_line_visible(tab, *it);
+            ensure_caret_visible();
             sync_tabs_ui();
             break;
         }
@@ -9437,7 +9494,8 @@ class MainWindow {
                             const std::size_t line = self->side_symbols_[idx].line;
                             auto& tab = self->active_tab();
                             tab.buffer.set_selections({Sel::caret(tab.buffer.line_to_char(line))});
-                            tab.top_line = line > 3 ? (line - 3) : 0;
+                            self->ensure_line_visible(tab, line);
+                            self->ensure_caret_visible();
                             self->sync_tabs_ui();
                             ::SetFocus(self->active_canvas());
                         }
