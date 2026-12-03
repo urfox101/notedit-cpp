@@ -596,7 +596,14 @@ class SrwLockGuard {
     SRWLOCK& lock_;
 };
 
+inline std::uintptr_t next_document_uid() noexcept {
+    static std::uintptr_t counter = 0;
+    return ++counter;
+}
+
 struct DocumentTab {
+    /// Stable identity across tab moves/sorts (the Windows dialog's row cookie).
+    std::uintptr_t uid{next_document_uid()};
     TextBuffer buffer{};
     std::optional<HexBuf> hex_buf{};
     std::filesystem::path path{};
@@ -5280,7 +5287,11 @@ class MainWindow {
         rows.emplace_back(L"字元數 (含空白)", with_thousands(chars));
         rows.emplace_back(L"字數", with_thousands(words));
         rows.emplace_back(L"行數", with_thousands(tab.buffer.line_count()));
-        rows.emplace_back(L"文件長度", with_thousands(text.size()) + L" 位元組");
+        rows.emplace_back(L"文件長度",
+                          with_thousands(text.size() + (tab.eol == file_io::Eol::Crlf
+                                                            ? tab.buffer.line_count() - 1
+                                                            : 0)) +
+                              L" 位元組");
         std::size_t sel_chars = 0;
         std::size_t sel_bytes = 0;
         for (const Sel& s : tab.buffer.selections()) {
@@ -5389,7 +5400,7 @@ class MainWindow {
         info.license_text =
             L"以現代 C++20 與原生 Win32 API 撰寫的文字／十六進位編輯器。\r\n"
             L"介面與快捷鍵參考 Notepad++ 的配置。\r\n以 MIT 授權釋出。";
-        info.url = L"https://github.com/";
+        info.url = L"https://github.com/urfox101/notedit-cpp";
         dialogs::show_about(hwnd_, info, chrome().is_dark);
     }
 
@@ -5463,6 +5474,21 @@ class MainWindow {
             }
             std::wstring text = buf;
             text.erase(std::remove(text.begin(), text.end(), L'&'), text.end());
+            // "全部儲存(V)" / "開啟舊檔(O)..." -> "全部儲存" / "開啟舊檔...": mnemonics are menu-only.
+            const auto strip_mnemonic = [](std::wstring s) {
+                const std::size_t tab = s.find(L'\t');
+                std::wstring label = s.substr(0, tab);
+                const std::wstring rest = tab == std::wstring::npos ? L"" : s.substr(tab);
+                std::size_t end = label.size();
+                while (end > 0 && label[end - 1] == L'.') {
+                    --end;
+                }
+                if (end >= 3 && label[end - 1] == L')' && label[end - 3] == L'(') {
+                    label.erase(end - 3, 3);
+                }
+                return label + rest;
+            };
+            text = strip_mnemonic(text);
             if (mii.hSubMenu != nullptr) {
                 collect_shortcut_rows(mii.hSubMenu, category.empty() ? text : category, out);
                 continue;
@@ -5477,19 +5503,27 @@ class MainWindow {
     void show_shortcut_mapper_dialog() {
         std::vector<dialogs::ShortcutRow> rows;
         collect_shortcut_rows(menu_bar_, L"", rows);
-        rows.push_back({L"巨集", L"開始/停止錄製", L"Ctrl+Shift+R"});
         dialogs::show_shortcut_mapper(hwnd_, rows, chrome().is_dark);
     }
 
     void show_windows_list_dialog() {
         dialogs::WindowsDialogHost host;
-        // Cookie = tab index + 1; the dialog re-queries the list after every action.
+        // Cookie = DocumentTab::uid (stable when tabs are sorted or closed); the dialog
+        // re-queries the list after every action.
+        const auto index_of = [this](std::uintptr_t id) -> std::optional<std::size_t> {
+            for (std::size_t i = 0; i < tabs_.size(); ++i) {
+                if (tabs_[i].uid == id) {
+                    return i;
+                }
+            }
+            return std::nullopt;
+        };
         host.list_documents = [this]() {
             std::vector<dialogs::WindowEntry> v;
             for (std::size_t i = 0; i < tabs_.size(); ++i) {
                 const auto& t = tabs_[i];
                 dialogs::WindowEntry e;
-                e.id = i + 1;
+                e.id = t.uid;
                 e.name = t.tab_title();
                 e.path = t.path.wstring();
                 e.type = document_type_description(t.language);
@@ -5499,31 +5533,29 @@ class MainWindow {
             }
             return v;
         };
-        host.activate = [this](std::uintptr_t id) {
-            if (id >= 1 && id <= tabs_.size()) {
-                activate_tab(id - 1);
+        host.activate = [this, index_of](std::uintptr_t id) {
+            if (const auto i = index_of(id); i.has_value()) {
+                activate_tab(*i);
                 sync_tabs_ui();
             }
         };
-        host.save = [this](const std::vector<std::uintptr_t>& ids) {
-            const std::size_t keep = active_index();
+        host.save = [this, index_of](const std::vector<std::uintptr_t>& ids) {
+            const std::uintptr_t keep = tabs_[active_index()].uid;
             for (const auto id : ids) {
-                if (id >= 1 && id <= tabs_.size()) {
-                    activate_tab(id - 1);
+                if (const auto i = index_of(id); i.has_value()) {
+                    activate_tab(*i);
                     cmd_file_save(false);
                 }
             }
-            if (keep < tabs_.size()) {
-                activate_tab(keep);
+            if (const auto i = index_of(keep); i.has_value()) {
+                activate_tab(*i);
             }
             sync_tabs_ui();
         };
-        host.close = [this](const std::vector<std::uintptr_t>& ids) {
-            std::vector<std::uintptr_t> sorted = ids;
-            std::sort(sorted.rbegin(), sorted.rend());  // highest index first
-            for (const auto id : sorted) {
-                if (id >= 1 && id <= tabs_.size()) {
-                    close_tab_via_command(id - 1);
+        host.close = [this, index_of](const std::vector<std::uintptr_t>& ids) {
+            for (const auto id : ids) {
+                if (const auto i = index_of(id); i.has_value()) {
+                    close_tab_via_command(*i);
                 }
             }
         };
