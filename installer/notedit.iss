@@ -109,7 +109,7 @@ Name: "desktopicon"; Description: "{cm:TaskDesktopIcon}"; Flags: unchecked
 Name: "addtopath"; Description: "{cm:TaskAddToPath}"; Flags: unchecked
 
 [Files]
-Source: "{#SourceExe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#SourceExe}"; DestDir: "{app}"; DestName: "{#AppExeName}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 ; Icon pack used at runtime by the toolbar (SVG files plus their manifest).
