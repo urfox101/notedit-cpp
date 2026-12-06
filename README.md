@@ -32,19 +32,19 @@
 - 資料夾工作區、拼字檢查、繁簡轉換、JSON／XML 格式化、Markdown 匯出 HTML、OpenRouter AI 文件助手（金鑰以 Windows DPAPI 加密）。
 - 檔案總管右鍵選單「使用 NotEdit 開啟」（安裝程式選項，或 `notedit --install-shell`／`--uninstall-shell`）。
 
-## 下載發行版（v0.9.0）
+## 下載發行版（v0.9.1）
 
-前往 [GitHub Releases (`v0.9.0`)](https://github.com/urfox101/notedit-cpp/releases/tag/v0.9.0) 下載 Windows x64 版本（靜態連結，不需額外執行期 DLL）：
+前往 [GitHub Releases (`v0.9.1`)](https://github.com/urfox101/notedit-cpp/releases/tag/v0.9.1) 下載 Windows x64 版本（靜態連結，不需額外執行期 DLL）：
 
-- **安裝程式**：`notedit-cpp-v0.9.0-windows-x86_64-setup.exe`（Inno Setup；預設安裝給目前使用者，可選擇加入檔案總管右鍵選單、「開啟檔案的應用程式」清單、桌面捷徑與 PATH，詳見 [`installer/README.md`](https://github.com/urfox101/notedit-cpp/blob/v0.9.0/installer/README.md)）
-- **單一可執行檔**：`notedit-cpp-v0.9.0-windows-x86_64.exe`
-- **可攜封裝包**：`notedit-cpp-v0.9.0-windows-x86_64.zip`（含 `notedit.exe`、`assets/icons/` SVG 圖示、`assets/icon.ico`、`README.md`、`LICENSE` 與 `RELEASE_NOTES.md`）
+- **安裝程式**：`notedit-cpp-v0.9.1-windows-x86_64-setup.exe`（Inno Setup；預設安裝給目前使用者，可選擇加入檔案總管右鍵選單、「開啟檔案的應用程式」清單、桌面捷徑與 PATH，詳見 [`installer/README.md`](https://github.com/urfox101/notedit-cpp/blob/v0.9.1/installer/README.md)）
+- **單一可執行檔**：`notedit-cpp-v0.9.1-windows-x86_64.exe`
+- **可攜封裝包**：`notedit-cpp-v0.9.1-windows-x86_64.zip`（含 `notedit.exe`、`assets/icons/` SVG 圖示、`assets/icon.ico`、`README.md`、`LICENSE` 與 `RELEASE_NOTES.md`）
 
 下載後建議以 PowerShell 核對 `SHA256SUMS.txt`：
 ```powershell
-Get-FileHash .\notedit-cpp-v0.9.0-windows-x86_64-setup.exe -Algorithm SHA256
-Get-FileHash .\notedit-cpp-v0.9.0-windows-x86_64.zip -Algorithm SHA256
-Get-FileHash .\notedit-cpp-v0.9.0-windows-x86_64.exe -Algorithm SHA256
+Get-FileHash .\notedit-cpp-v0.9.1-windows-x86_64-setup.exe -Algorithm SHA256
+Get-FileHash .\notedit-cpp-v0.9.1-windows-x86_64.zip -Algorithm SHA256
+Get-FileHash .\notedit-cpp-v0.9.1-windows-x86_64.exe -Algorithm SHA256
 ```
 
 執行檔未經 Authenticode 簽章，Windows SmartScreen 可能顯示未知發行者提示。
@@ -71,7 +71,7 @@ ctest --test-dir build --output-on-failure
 
 ### 安裝程式（Inno Setup 6）
 ```powershell
-& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.9.0 /DSourceExe=..\build\notedit.exe /DOutputDir=..\dist installer\notedit.iss
+& "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" /DAppVersion=0.9.1 /DSourceExe=..\build\notedit.exe /DOutputDir=..\dist installer\notedit.iss
 ```
 
 ### Linux 交叉編譯 Windows x64 (`mingw-w64`)
@@ -86,4 +86,4 @@ MSVC 與 Linux 原生建置在此版本未經驗證。
 
 ## 授權
 
-本專案採用 [MIT License](https://github.com/urfox101/notedit-cpp/blob/v0.9.0/LICENSE)。安裝程式內含的繁體中文訊息檔來自 Inno Setup 專案的非官方翻譯。
+本專案採用 [MIT License](https://github.com/urfox101/notedit-cpp/blob/v0.9.1/LICENSE)。安裝程式內含的繁體中文訊息檔來自 Inno Setup 專案的非官方翻譯。

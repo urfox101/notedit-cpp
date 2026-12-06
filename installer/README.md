@@ -8,7 +8,7 @@
 
 ```powershell
 & "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe" `
-  /DAppVersion=0.9.0 `
+  /DAppVersion=0.9.1 `
   /DSourceExe=..\build\notedit.exe `
   /DOutputDir=..\dist `
   installer\notedit.iss
@@ -18,7 +18,7 @@
 
 | 參數 | 預設值 | 說明 |
 | --- | --- | --- |
-| `AppVersion` | `0.9.0` | 版本號，會用於安裝檔檔名與版本資訊 |
+| `AppVersion` | `0.9.1` | 版本號，會用於安裝檔檔名與版本資訊 |
 | `SourceExe` | `..\build\notedit.exe` | 要打包的主程式 |
 | `OutputDir` | `..\dist` | 安裝檔輸出目錄 |
 
@@ -42,10 +42,10 @@
 
 ```powershell
 # 每位使用者安裝，只勾選右鍵選單與「開啟方式」
-notedit-cpp-v0.9.0-windows-x86_64-setup.exe /VERYSILENT /TASKS="contextmenu,openwith" /CURRENTUSER
+notedit-cpp-v0.9.1-windows-x86_64-setup.exe /VERYSILENT /TASKS="contextmenu,openwith" /CURRENTUSER
 
 # 所有使用者安裝（需系統管理員權限），並加入 PATH
-notedit-cpp-v0.9.0-windows-x86_64-setup.exe /VERYSILENT /ALLUSERS /TASKS="contextmenu,openwith,addtopath"
+notedit-cpp-v0.9.1-windows-x86_64-setup.exe /VERYSILENT /ALLUSERS /TASKS="contextmenu,openwith,addtopath"
 ```
 
 - `/TASKS` 會取代預設勾選狀態，只有列出的選項會啟用。

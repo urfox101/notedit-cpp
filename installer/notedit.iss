@@ -3,13 +3,13 @@
 ;
 ; Compile from the repository root or from installer\ (paths are relative to
 ; this script's folder):
-;   ISCC.exe /DAppVersion=0.9.0 /DSourceExe=..\build\notedit.exe /DOutputDir=..\dist installer\notedit.iss
+;   ISCC.exe /DAppVersion=0.9.1 /DSourceExe=..\build\notedit.exe /DOutputDir=..\dist installer\notedit.iss
 ;
 ; Every #define below can be overridden on the ISCC command line with /D.
 ; ============================================================================
 
 #ifndef AppVersion
-  #define AppVersion "0.9.0"
+  #define AppVersion "0.9.1"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\build\notedit.exe"
