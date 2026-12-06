@@ -40,37 +40,47 @@ bool install_shell_context_menu(std::string& error_out) {
         error_out = "無法取得 notedit.exe 執行檔路徑";
         return false;
     }
-    const std::wstring label = L"使用 NotEdit 開啟";
+    const std::wstring file_label = L"使用 NotEdit 開啟";
+    const std::wstring dir_label = L"使用 NotEdit 開啟資料夾";
+    const std::wstring icon = L"\"" + exe + L"\",0";
     const std::wstring file_cmd = L"\"" + exe + L"\" \"%1\"";
     const std::wstring dir_cmd = L"\"" + exe + L"\" \"%V\"";
 
-    const bool ok =
-        set_reg_string(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\NotEdit", nullptr,
-                       label) &&
-        set_reg_string(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\NotEdit", L"Icon", exe) &&
-        set_reg_string(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\NotEdit\\command", nullptr,
-                       file_cmd) &&
-        set_reg_string(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\NotEdit", nullptr,
-                       label) &&
-        set_reg_string(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\NotEdit", L"Icon",
-                       exe) &&
-        set_reg_string(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\NotEdit\\command",
-                       nullptr, dir_cmd);
+    struct Entry {
+        const wchar_t* key;
+        const std::wstring* label;
+        const std::wstring* command;
+    };
+    const Entry entries[] = {
+        {L"Software\\Classes\\*\\shell\\NotEdit", &file_label, &file_cmd},
+        {L"Software\\Classes\\Directory\\shell\\NotEdit", &dir_label, &dir_cmd},
+        {L"Software\\Classes\\Directory\\Background\\shell\\NotEdit", &dir_label, &dir_cmd},
+    };
 
-    if (!ok) {
-        error_out = "寫入 HKCU 登錄檔失敗";
+    for (const auto& e : entries) {
+        const std::wstring cmd_key = std::wstring(e.key) + L"\\command";
+        if (!set_reg_string(HKEY_CURRENT_USER, e.key, nullptr, *e.label) ||
+            !set_reg_string(HKEY_CURRENT_USER, e.key, L"Icon", icon) ||
+            !set_reg_string(HKEY_CURRENT_USER, cmd_key.c_str(), nullptr, *e.command)) {
+            error_out = "寫入 HKCU 登錄檔失敗";
+            return false;
+        }
     }
-    return ok;
+    return true;
 }
 
 bool uninstall_shell_context_menu(std::string& error_out) {
-    const LONG r1 = ::RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\*\\shell\\NotEdit");
-    const LONG r2 =
-        ::RegDeleteTreeW(HKEY_CURRENT_USER, L"Software\\Classes\\Directory\\shell\\NotEdit");
-    if ((r1 != ERROR_SUCCESS && r1 != ERROR_FILE_NOT_FOUND) ||
-        (r2 != ERROR_SUCCESS && r2 != ERROR_FILE_NOT_FOUND)) {
-        error_out = "移除 HKCU 登錄檔機碼失敗";
-        return false;
+    const wchar_t* keys[] = {
+        L"Software\\Classes\\*\\shell\\NotEdit",
+        L"Software\\Classes\\Directory\\shell\\NotEdit",
+        L"Software\\Classes\\Directory\\Background\\shell\\NotEdit",
+    };
+    for (const auto* key : keys) {
+        const LONG rc = ::RegDeleteTreeW(HKEY_CURRENT_USER, key);
+        if (rc != ERROR_SUCCESS && rc != ERROR_FILE_NOT_FOUND) {
+            error_out = "移除 HKCU 登錄檔機碼失敗";
+            return false;
+        }
     }
     return true;
 }
